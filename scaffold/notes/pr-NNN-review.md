@@ -73,7 +73,9 @@ Documento interno. Análise e contexto aqui. Comentários prontos para GitHub em
 
 (Ambiente, resultados, txids, fees, mempool state)
 
-## Review publicada
+## Handoff / publicação
+
+(Preencher após publicar no GitHub — links dos comentários postados)
 
 - Review geral:
 - Inline:
