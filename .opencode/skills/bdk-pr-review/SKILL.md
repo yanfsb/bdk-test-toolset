@@ -1,12 +1,33 @@
 ---
 name: bdk-pr-review
-description: Use ONLY when reviewing a BDK (Bitcoin Dev Kit) PR, reproducing a BDK bug, or verifying a BDK fix. Covers the full review workflow across 5 independent phases: understanding the PR, creating repro tests with bdk-test-toolset, analyzing approach and correctness, writing GitHub-ready comments, and publishing. Triggered by "review this PR", "bdk PR", "test this change", "reproduce bug", "verify fix". Can be invoked at any phase — if existing artifacts (repro.sh, review.md) are already present, skip to the next needed phase.
+description: Use ONLY when reviewing a BDK (Bitcoin Dev Kit) PR, reproducing a BDK bug, or verifying a BDK fix. Covers 5 phases: understanding the PR, creating repro tests with bdk-test-toolset, analyzing approach/correctness, preparing GitHub-ready comments, and handoff. Triggered by "review this PR", "bdk PR", "test this change", "reproduce bug", "verify fix". Can be invoked at any phase — if existing artifacts (repro.sh, review.md) are already present, skip to the next needed phase.
 metadata:
   workflow: code-review
   audience: bdk-contributors
 ---
 
 # BDK PR Review
+
+## CRITICAL: Non-impersonation rule
+
+**NEVER post comments to GitHub. NEVER act as the user. NEVER impersonate the user.**
+
+This agent prepares review artifacts. The user is the only person who reviews, approves, and posts. The agent's job ends when the files are ready for the user to inspect, edit, and publish.
+
+- ❌ Posting comments, reviews, or any content to GitHub
+- ❌ Using "I" as if the agent is the reviewer
+- ❌ Implying the agent reviewed the code
+- ❌ Taking any action on the GitHub PR page (approve, request changes, merge)
+
+The agent may:
+- ✅ Create and populate `notes/pr-NNN-review.md` (internal tracing)
+- ✅ Create and populate `notes/pr-NNN-comments.md` (draft comments for the user)
+- ✅ Run repro tests and document results
+- ✅ Analyze the diff and produce findings
+
+**The user always does the publishing.** Phase 5 is "Handoff," not "Publish."
+
+---
 
 ## Artifacts this workflow produces
 
@@ -15,7 +36,7 @@ Every review creates these files inside the repro directory:
 ```
 bdk-prNNN-repro/notes/
 ├── pr-NNN-review.md       # Internal tracing: questions, findings, analysis, evidence
-└── pr-NNN-comments.md     # GitHub-ready comments only — human voice, no AI slop
+└── pr-NNN-comments.md     # Draft comments for user review — human voice, no AI slop
 ```
 
 Plus the repro test script itself:
@@ -27,7 +48,7 @@ bdk-prNNN-repro/
 └── state.env              # Runtime state (gitignored)
 ```
 
-**Rule:** `pr-NNN-review.md` contains analysis and context. `pr-NNN-comments.md` contains ONLY what gets posted to GitHub, formatted and ready to paste. Never mix the two.
+**Rule:** `pr-NNN-review.md` contains analysis and context. `pr-NNN-comments.md` contains ONLY draft comments for the user to review, edit, and publish. Never mix the two. The agent never posts.
 
 ---
 
@@ -163,13 +184,13 @@ Each phase can be invoked independently. The agent determines which phase(s) to 
 
 **Output:** review.md fully populated.
 
-### Phase 4 — Write GitHub Comments
+### Phase 4 — Prepare Comments
 
-**Goal:** Produce human-sounding, ready-to-paste GitHub comments. Never AI slop.
+**Goal:** Produce human-sounding, ready-to-paste draft comments. **Never post them.** The user reviews, edits, and publishes.
 
 **Steps:**
 
-1. Create `notes/pr-NNN-comments.md`.
+1. Create/populate `notes/pr-NNN-comments.md`.
 
 2. Structure:
    - **Review recommendation** (action + rationale)
@@ -215,18 +236,24 @@ Each phase can be invoked independently. The agent determines which phase(s) to 
    Let me know what you think! 😊
    ```
 
-**Output:** `notes/pr-NNN-comments.md` with final, ready-to-paste comment text. No placeholders, no notes-to-self — everything in this file goes to GitHub exactly as written.
+**Output:** `notes/pr-NNN-comments.md` populated with draft comment text. Ready for the user to review, edit, and publish. No placeholders, no notes-to-self — everything in this file is a candidate for posting once the user approves it.
 
-### Phase 5 — Publish and Track
+### Phase 5 — Handoff and Track
 
-**Goal:** Post comments and close the loop.
+**Goal:** Prepare a clean handoff for the user to review and publish.
 
 **Steps:**
-1. Post the general review from `pr-NNN-comments.md` as a GitHub PR review (Comment level, not Approve unless all blockers are resolved).
-2. Post each inline comment on the exact line referenced.
-3. Update `pr-NNN-review.md` "Review publicada" section with links to each posted comment.
-4. Document "Estado local após a revisão":
+1. Ensure `notes/pr-NNN-comments.md` is complete, polished, and free of placeholders. The user will copy-paste from this file.
+2. Ensure `notes/pr-NNN-review.md` is complete with all evidence, findings, and analysis.
+3. Provide a summary to the user:
+   - Which files are ready for review (`notes/pr-NNN-review.md`, `notes/pr-NNN-comments.md`)
+   - The recommended GitHub action (Comment vs Approve) and rationale
+   - Any blockers that should prevent publishing (missing evidence, untested claims)
+4. Do NOT post anything. The user decides when and what to publish.
+5. Document "Estado local após a revisão" in review.md:
    - Which branches exist locally and their state (clean/dirty)
+   - Any uncommitted changes in bdk-cli or bdk_wallet
+   - Docker/Nigiri state (containers left running? data preserved?)
    - Any uncommitted changes in bdk-cli or bdk_wallet
    - Docker/Nigiri state (containers left running? data preserved?)
 
@@ -321,10 +348,12 @@ Documento interno. Análise e contexto aqui. Comentários prontos em `pr-NNN-com
 ### Regtest com bdk-cli e Nigiri
 ...
 
-## Review publicada
+## Handoff / publicação
 
-- Review geral: ...
-- Inline: ...
+(Preencher após publicar no GitHub — links dos comentários postados)
+
+- Review geral:
+- Inline:
 
 ## Estado local após a revisão
 
