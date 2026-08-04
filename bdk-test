@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+# bdk-test — CLI for the bdk-test-toolset
+# Usage: bdk-test <command> [args...]
+
+set -euo pipefail
+
+# Resolve toolset directory
+TOOLSET_DIR="$(cd "$(dirname "$0")" && pwd)"
+export BDK_TOOLSET_DIR="$TOOLSET_DIR"
+
+# ─────────────────────────────────────────────────────────
+# Help
+# ─────────────────────────────────────────────────────────
+
+usage() {
+    cat <<EOF
+bdk-test — BDK PR reproduction test toolset
+
+Usage: bdk-test <command> [args...]
+
+Commands:
+  new <name>          Scaffold a new PR repro directory
+  new <name> --rust   Scaffold with Rust crate template
+  run                 Run repro.sh in the current directory
+  run --step <N>      Run a specific numbered script (multi-step mode)
+  lint                Validate scripts (bash -n + structural checks)
+  clean               Stop nigiri services
+  clean --purge       Stop nigiri + remove .data/ and state.env
+  status              Show current state (nigiri, wallet, state)
+  version             Show toolset version
+
+Environment:
+  BDK_TOOLSET_DIR     Path to the toolset (default: auto-detected)
+  BDK_TEST_DEBUG=1    Enable verbose command output
+
+Config: $TOOLSET_DIR/config
+Library: $TOOLSET_DIR/lib.sh
+EOF
+    exit 0
+}
+
+# ─────────────────────────────────────────────────────────
+# version
+# ─────────────────────────────────────────────────────────
+
+cmd_version() {
+    local version="dev"
+    if command -v git &>/dev/null; then
+        version="$(git -C "$TOOLSET_DIR" describe --tags --always 2>/dev/null || echo "dev")"
+    fi
+    echo "bdk-test-toolset ${version}"
+}
+
+# ─────────────────────────────────────────────────────────
+# new — scaffold
+# ─────────────────────────────────────────────────────────
+
+cmd_new() {
+    local name="$1"
+    local mode="${2:-simple}"
+
+    if [[ -z "$name" ]]; then
+        echo "Usage: bdk-test new <name> [--rust]" >&2
+        exit 1
+    fi
+
+    local target
+    # Resolve target relative to btc directory
+    if [[ "$PWD" == "$TOOLSET_DIR" || "$PWD" == "$TOOLSET_DIR/"* ]]; then
+        target="$(dirname "$TOOLSET_DIR")/bdk-${name}-repro"
+    else
+        target="$PWD/bdk-${name}-repro"
+    fi
+
+    if [[ -d "$target" ]]; then
+        echo "Error: directory already exists: ${target}" >&2
+        exit 1
+    fi
+
+    echo "Scaffolding PR repro: ${target}"
+
+    # Base files
+    mkdir -p "$target/patches"
+    cp "$TOOLSET_DIR/scaffold/repro.sh" "$target/repro.sh"
+    cp "$TOOLSET_DIR/scaffold/README.md" "$target/README.md"
+    cp "$TOOLSET_DIR/scaffold/.gitignore" "$target/.gitignore"
+
+    # Replace placeholders
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        sed -i '' "s/{{PR_NAME}}/${name}/g" "$target/repro.sh"
+        sed -i '' "s/{{PR_NAME}}/${name}/g" "$target/README.md"
+    else
+        sed -i "s/{{PR_NAME}}/${name}/g" "$target/repro.sh"
+        sed -i "s/{{PR_NAME}}/${name}/g" "$target/README.md"
+    fi
+
+    # Rust template
+    if [[ "$mode" == "--rust" ]]; then
+        mkdir -p "$target/rust-repro/src"
+        cp -r "$TOOLSET_DIR/scaffold/rust-repro/." "$target/rust-repro/" 2>/dev/null || {
+            # Create minimal Rust project
+            cat > "$target/rust-repro/Cargo.toml" <<RUSTTOML
+[package]
+name = "pr-${name}-repro"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+bdk_wallet = { path = "../../bdk_wallet" }
+bdk_test_utils = { path = "../../bdk-test-toolset/rust/bdk-test-utils" }
+anyhow = "1"
+RUSTTOML
+
+            cat > "$target/rust-repro/src/main.rs" <<RUSTSRC
+// PR #${name} reproduction — Rust test harness
+//
+// Usage:
+//   set -a; source ../state.env; set +a
+//   cargo run --release
+
+use bdk_test_utils::RegtestHarness;
+use bdk_wallet::bitcoin::Amount;
+use std::env;
+
+fn main() -> anyhow::Result<()> {
+    let desc = env::var("DESCRIPTOR")?;
+    let change = env::var("CHANGE_DESCRIPTOR")?;
+
+    let h = RegtestHarness::new()
+        .with_descriptor(&desc, &change)
+        .build()?;
+
+    println!("Wallet balance: {:?}", h.wallet.balance());
+
+    // TODO: Implement PR-specific test logic here
+
+    Ok(())
+}
+RUSTSRC
+        }
+        echo "  + Rust crate template (rust-repro/)"
+    fi
+
+    # Notes templates (for PR review workflow)
+    mkdir -p "$target/notes"
+    cp "$TOOLSET_DIR/scaffold/notes/pr-NNN-review.md" "$target/notes/pr-${name}-review.md"
+    cp "$TOOLSET_DIR/scaffold/notes/pr-NNN-comments.md" "$target/notes/pr-${name}-comments.md"
+
+    # Replace placeholders in notes
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        sed -i '' "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-review.md"
+        sed -i '' "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-comments.md"
+    else
+        sed -i "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-review.md"
+        sed -i "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-comments.md"
+    fi
+
+    chmod +x "$target/repro.sh"
+
+    echo ""
+    echo "Done! Next steps:"
+    echo "  cd bdk-${name}-repro"
+    echo "  # Edit repro.sh with your PR-specific test logic"
+    echo "  bdk-test run"
+}
+
+# ─────────────────────────────────────────────────────────
+# run
+# ─────────────────────────────────────────────────────────
+
+cmd_run() {
+    local step_num=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --step) step_num="$2"; shift 2 ;;
+            *) shift ;;
+        esac
+    done
+
+    if [[ -n "$step_num" ]]; then
+        # Run a specific numbered script
+        local script
+        script="$(echo "${step_num}"-*.sh 2>/dev/null | head -1)"
+        if [[ ! -f "$script" ]]; then
+            echo "Error: no script found matching: ${step_num}-*.sh" >&2
+            exit 1
+        fi
+        echo "Running: ${script}"
+        bash "$script"
+    elif [[ -f "repro.sh" ]]; then
+        echo "Running: repro.sh"
+        bash repro.sh
+    else
+        echo "Error: no repro.sh found in current directory" >&2
+        echo "Run 'bdk-test new <name>' first, or cd into a repro directory." >&2
+        exit 1
+    fi
+}
+
+# ─────────────────────────────────────────────────────────
+# lint
+# ─────────────────────────────────────────────────────────
+
+cmd_lint() {
+    echo "Linting..."
+
+    local errors=0
+
+    # bash -n on all .sh files
+    for f in *.sh; do
+        if [[ ! -f "$f" ]]; then
+            continue
+        fi
+        if ! bash -n "$f" 2>/dev/null; then
+            echo "  FAIL: ${f} has syntax errors"
+            bash -n "$f"
+            errors=$((errors + 1))
+        else
+            echo "  PASS: ${f} (syntax OK)"
+        fi
+    done
+
+    # Check for repro.sh structure
+    if [[ -f "repro.sh" ]]; then
+        if ! grep -q "source.*lib\.sh" "repro.sh"; then
+            echo "  WARN: repro.sh does not appear to source lib.sh"
+            errors=$((errors + 1))
+        fi
+        if ! grep -q "run_test" "repro.sh"; then
+            echo "  WARN: repro.sh does not define run_test()"
+            errors=$((errors + 1))
+        fi
+    fi
+
+    # Check for nigiri push in mempool-sensitive tests
+    for f in *.sh; do
+        if [[ ! -f "$f" ]] || [[ "$f" == "repro.sh" ]]; then
+            continue
+        fi
+        if grep -q "nigiri push" "$f" 2>/dev/null; then
+            echo "  WARN: ${f} contains 'nigiri push' — this mines blocks and may invalidate mempool tests"
+            errors=$((errors + 1))
+        fi
+    done
+
+    if [[ $errors -eq 0 ]]; then
+        echo "Lint passed with no errors."
+    else
+        echo "Lint found ${errors} issue(s)."
+        exit 1
+    fi
+}
+
+# ─────────────────────────────────────────────────────────
+# clean
+# ─────────────────────────────────────────────────────────
+
+cmd_clean() {
+    local purge=""
+    if [[ "${1:-}" == "--purge" ]]; then
+        purge="--purge"
+    fi
+
+    source "$TOOLSET_DIR/lib.sh"
+    nigiri_down "$purge"
+
+    if [[ "$purge" == "--purge" ]]; then
+        if [[ -d ".data" ]]; then
+            echo "Removing .data/"
+            rm -rf .data
+        fi
+        if [[ -f "state.env" ]]; then
+            echo "Removing state.env"
+            rm -f state.env
+        fi
+    fi
+}
+
+# ─────────────────────────────────────────────────────────
+# status
+# ─────────────────────────────────────────────────────────
+
+cmd_status() {
+    source "$TOOLSET_DIR/lib.sh"
+
+    echo "════════════════════════════════════════"
+    echo "  bdk-test status"
+    echo "════════════════════════════════════════"
+    echo ""
+
+    # Toolset
+    echo "── Toolset ──"
+    info "Path:    ${BDK_TOOLSET_DIR}"
+    if command -v git &>/dev/null; then
+        local version
+        version="$(git -C "$BDK_TOOLSET_DIR" describe --tags --always 2>/dev/null || echo "dev")"
+        info "Version: ${version}"
+    fi
+    echo ""
+
+    # Nigiri
+    echo "── Nigiri ──"
+    _nigiri_detect_strategy
+    info "Strategy: ${_NIGIRI_STRATEGY}"
+    if nigiri_rpc getblockchaininfo &>/dev/null; then
+        local info
+        info="$(nigiri_rpc getblockchaininfo 2>/dev/null)"
+        local blocks chain
+        blocks="$(echo "$info" | jq -r '.blocks // "?"')"
+        chain="$(echo "$info" | jq -r '.chain // "?"')"
+        echo -e "  Status:  ${_COLOR_GREEN}running${_COLOR_RESET} (${chain}, height ${blocks})"
+    else
+        echo -e "  Status:  ${_COLOR_RED}not running${_COLOR_RESET}"
+    fi
+    echo ""
+
+    # bdk-cli
+    echo "── bdk-cli ──"
+    if [[ -n "${BDK_BIN:-}" ]]; then
+        echo -e "  Binary:  ${BDK_BIN}"
+        if [[ -x "$BDK_BIN" ]] || command -v "$BDK_BIN" &>/dev/null; then
+            echo -e "  Status:  ${_COLOR_GREEN}available${_COLOR_RESET}"
+        else
+            echo -e "  Status:  ${_COLOR_RED}not found${_COLOR_RESET}"
+        fi
+    else
+        echo -e "  Binary:  ${_COLOR_YELLOW}not set${_COLOR_RESET}"
+    fi
+    info "Mode:    ${BDK_CLI_MODE:-source}"
+    echo ""
+
+    # Wallet
+    echo "── Wallet ──"
+    if [[ -n "$(load_state 'DESCRIPTOR')" ]]; then
+        echo -e "  Status:  ${_COLOR_GREEN}initialized${_COLOR_RESET}"
+        info "Name:    ${WALLET_NAME:-?}"
+        if [[ -n "$BDK_BIN" ]] && [[ -x "$BDK_BIN" || $(command -v "$BDK_BIN" 2>/dev/null) ]]; then
+            local balance
+            balance="$(bdk_cli wallet --wallet "${WALLET_NAME:-?}" balance 2>/dev/null || echo '{}')"
+            local conf
+            conf="$(echo "$balance" | jq -r '.confirmed // "?"')"
+            info "Balance: ${conf} sats confirmed"
+        fi
+    else
+        echo -e "  Status:  ${_COLOR_YELLOW}not initialized${_COLOR_RESET}"
+    fi
+    echo ""
+
+    # State file
+    echo "── State ──"
+    if [[ -f "$STATE_FILE" ]]; then
+        info "File:    ${STATE_FILE}"
+        info "Vars:    $(grep -c '^export' "$STATE_FILE" 2>/dev/null || echo 0)"
+    else
+        info "File:    ${STATE_FILE} (not created yet)"
+    fi
+
+    echo ""
+}
+
+# ─────────────────────────────────────────────────────────
+# Main dispatch
+# ─────────────────────────────────────────────────────────
+
+main() {
+    local cmd="${1:-}"
+
+    case "$cmd" in
+        new)
+            shift
+            cmd_new "$@"
+            ;;
+        run)
+            shift
+            cmd_run "$@"
+            ;;
+        lint)
+            cmd_lint
+            ;;
+        clean)
+            shift
+            cmd_clean "$@"
+            ;;
+        status)
+            cmd_status
+            ;;
+        version|--version|-v)
+            cmd_version
+            ;;
+        help|--help|-h|"")
+            usage
+            ;;
+        *)
+            echo "Unknown command: ${cmd}" >&2
+            echo "Run 'bdk-test help' for usage." >&2
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"
