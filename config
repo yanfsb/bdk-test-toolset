@@ -1,0 +1,22 @@
+# bdk-test-toolset — global default paths
+# Override any of these via environment variable or per-repro in repro.sh.
+
+# Path to bdk_wallet checkout (your working repo)
+BDK_WALLET_REPO="${BDK_WALLET_REPO:-$HOME/www/btc/bdk_wallet}"
+
+# Path to bdk-cli checkout
+BDK_CLI_REPO="${BDK_CLI_REPO:-$HOME/www/btc/bdk-cli}"
+
+# Nigiri installation directory (macOS default)
+NIGIRI_DIR="${NIGIRI_DIR:-$HOME/Library/Application Support/Nigiri}"
+
+# Bitcoin Core RPC credentials (Nigiri defaults)
+RPC_USER="${RPC_USER:-admin1}"
+RPC_PASS="${RPC_PASS:-123}"
+RPC_PORT="${RPC_PORT:-18443}"
+
+# bdk-cli mode: source | release | binary
+BDK_CLI_MODE="${BDK_CLI_MODE:-source}"
+
+# bdk-cli version for release mode
+BDK_CLI_VERSION="${BDK_CLI_VERSION:-}"
