@@ -418,10 +418,14 @@ nigiri_rpc() {
     local result
     case "$_NIGIRI_STRATEGY" in
         cli)
-            result="$(nigiri rpc "$method" "$@" 2>/dev/null || true)"
+            if ! result="$(nigiri rpc "$method" "$@" 2>/dev/null)"; then
+                return 1
+            fi
             ;;
         compose|docker)
-            result="$(docker exec bitcoin bitcoin-cli -regtest -rpcuser="$RPC_USER" -rpcpassword="$RPC_PASS" -rpcport="$RPC_PORT" "$method" "$@" 2>/dev/null || true)"
+            if ! result="$(docker exec bitcoin bitcoin-cli -regtest -rpcuser="$RPC_USER" -rpcpassword="$RPC_PASS" -rpcport="$RPC_PORT" "$method" "$@" 2>/dev/null)"; then
+                return 1
+            fi
             ;;
     esac
 
