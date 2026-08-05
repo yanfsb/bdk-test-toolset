@@ -63,7 +63,7 @@ This gives you:
 - **Wallet operations:** `bdk_wallet_init`, `bdk_wallet_fund`, `bdk_wallet_sync`
 - **State:** `save_state`, `load_state`, `require_state`
 - **Assertions:** `assert_eq`, `assert_gt`, `assert_contains`, `assert_mempool_has`, `assert_mempool_missing`
-- **Utilities:** `log`, `warn`, `fail`, `step`, `done_test`, `require_command`, `btc_to_sats`, `sats_to_btc`
+- **Utilities:** `log`, `warn`, `fail`, `step`, `done_test`, `require_command`, `btc_to_sats`, `sats_to_btc`, `cargo_path_dependency_prepare`
 
 ### 2. The CLI (`bdk-test`)
 
@@ -95,6 +95,25 @@ let h = RegtestHarness::new()
 
 // PR-specific test logic...
 ```
+
+For Rust repros that switch between local checkouts with different package
+versions, resolve the selected checkout before invoking Cargo:
+
+```bash
+cargo_path_dependency_prepare \
+    "$PWD/rust-repro/Cargo.toml" \
+    bdk_wallet \
+    "$BDK_WALLET_REPO"
+
+cargo test \
+    --manifest-path "$PWD/rust-repro/Cargo.toml" \
+    --config "$CARGO_PATH_DEPENDENCY_PATCH_CONFIG"
+```
+
+The helper reads the local package version, updates the consumer lockfile to
+that exact version, and verifies with `cargo metadata` that Cargo resolved the
+selected manifest. It exports the resolved name, path, manifest, version,
+commit, and patch configuration as `CARGO_PATH_DEPENDENCY_*` variables.
 
 ## Dependencies
 
