@@ -138,6 +138,100 @@ wait_for() {
     done
 }
 
+# Resolve a crates.io dependency to an exact local checkout.
+#
+# Usage:
+#   cargo_path_dependency_prepare <consumer-manifest> <package-name> <checkout-path>
+#
+# Exports:
+#   CARGO_PATH_DEPENDENCY_NAME
+#   CARGO_PATH_DEPENDENCY_PATH
+#   CARGO_PATH_DEPENDENCY_MANIFEST
+#   CARGO_PATH_DEPENDENCY_VERSION
+#   CARGO_PATH_DEPENDENCY_COMMIT
+#   CARGO_PATH_DEPENDENCY_PATCH_CONFIG
+cargo_path_dependency_prepare() {
+    local consumer_manifest="${1:?consumer manifest is required}"
+    local package_name="${2:?package name is required}"
+    local checkout_path="${3:?checkout path is required}"
+
+    require_command cargo
+    require_command jq
+
+    [[ -f "$consumer_manifest" ]] || fail "Consumer manifest not found: $consumer_manifest"
+    [[ -d "$checkout_path" ]] || fail "Dependency checkout not found: $checkout_path"
+
+    checkout_path="$(cd "$checkout_path" && pwd)"
+    local dependency_manifest="$checkout_path/Cargo.toml"
+    [[ -f "$dependency_manifest" ]] || fail "Dependency manifest not found: $dependency_manifest"
+
+    local dependency_metadata
+    dependency_metadata="$(cargo metadata \
+        --manifest-path "$dependency_manifest" \
+        --no-deps \
+        --format-version 1)"
+
+    local dependency_version
+    dependency_version="$(jq -r \
+        --arg package "$package_name" \
+        '[.packages[] | select(.name == $package)][0].version // empty' \
+        <<<"$dependency_metadata")"
+    [[ -n "$dependency_version" ]] || fail "Package '$package_name' not found in $dependency_manifest"
+
+    local dependency_commit="unknown"
+    if command -v git &>/dev/null && git -C "$checkout_path" rev-parse --is-inside-work-tree &>/dev/null; then
+        dependency_commit="$(git -C "$checkout_path" rev-parse HEAD)"
+    fi
+
+    local patch_config="patch.crates-io.${package_name}.path='$checkout_path'"
+
+    step "Resolve local ${package_name} checkout"
+    cargo update \
+        --manifest-path "$consumer_manifest" \
+        --config "$patch_config" \
+        -p "$package_name" \
+        --precise "$dependency_version"
+
+    local resolved_metadata
+    resolved_metadata="$(cargo metadata \
+        --manifest-path "$consumer_manifest" \
+        --config "$patch_config" \
+        --locked \
+        --format-version 1)"
+
+    local resolved_count
+    local resolved_manifest
+    resolved_count="$(jq -r \
+        --arg package "$package_name" \
+        '[.packages[] | select(.name == $package)] | length' \
+        <<<"$resolved_metadata")"
+    resolved_manifest="$(jq -r \
+        --arg package "$package_name" \
+        '[.packages[] | select(.name == $package)][0].manifest_path // empty' \
+        <<<"$resolved_metadata")"
+
+    assert_eq "$resolved_count" "1" "Exactly one $package_name package must be resolved"
+    assert_eq "$resolved_manifest" "$dependency_manifest" "Cargo must resolve the selected checkout"
+
+    CARGO_PATH_DEPENDENCY_NAME="$package_name"
+    CARGO_PATH_DEPENDENCY_PATH="$checkout_path"
+    CARGO_PATH_DEPENDENCY_MANIFEST="$dependency_manifest"
+    CARGO_PATH_DEPENDENCY_VERSION="$dependency_version"
+    CARGO_PATH_DEPENDENCY_COMMIT="$dependency_commit"
+    CARGO_PATH_DEPENDENCY_PATCH_CONFIG="$patch_config"
+
+    export CARGO_PATH_DEPENDENCY_NAME
+    export CARGO_PATH_DEPENDENCY_PATH
+    export CARGO_PATH_DEPENDENCY_MANIFEST
+    export CARGO_PATH_DEPENDENCY_VERSION
+    export CARGO_PATH_DEPENDENCY_COMMIT
+    export CARGO_PATH_DEPENDENCY_PATCH_CONFIG
+
+    info "Testing ${package_name} v${dependency_version}"
+    info "Commit: ${dependency_commit}"
+    info "Manifest: ${dependency_manifest}"
+}
+
 # ─────────────────────────────────────────────────────────
 # State management
 # ─────────────────────────────────────────────────────────
@@ -445,11 +539,12 @@ bdk_cli_build_source() {
         }
     fi
 
-    # Build with [patch.crates-io] override
+    # Resolve and build with a verified [patch.crates-io] override.
+    cargo_path_dependency_prepare "$cli_repo/Cargo.toml" bdk_wallet "$wallet_repo"
     log "Building (this may take a while)..."
     cargo build \
         --manifest-path "$cli_repo/Cargo.toml" \
-        --config "patch.crates-io.bdk_wallet.path='$wallet_repo'" \
+        --config "$CARGO_PATH_DEPENDENCY_PATCH_CONFIG" \
         --features rpc || {
         fail "cargo build failed"
     }
