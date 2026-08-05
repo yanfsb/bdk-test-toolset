@@ -192,6 +192,27 @@ test_config_loads() {
     fi
 }
 
+test_cargo_path_dependency_helper_available() {
+    source "$TOOLSET_DIR/lib.sh"
+
+    if declare -F cargo_path_dependency_prepare >/dev/null; then
+        green "cargo_path_dependency_prepare is available"
+    else
+        red "cargo_path_dependency_prepare is missing"
+    fi
+}
+
+test_cargo_path_dependency_rejects_missing_manifest() {
+    if expect_fail cargo_path_dependency_prepare \
+        "/tmp/bdk-test-missing-consumer/Cargo.toml" \
+        "bdk_wallet" \
+        "/tmp/bdk-test-missing-checkout"; then
+        green "cargo_path_dependency_prepare rejects missing manifests"
+    else
+        red "cargo_path_dependency_prepare should reject missing manifests"
+    fi
+}
+
 # ─────────────────────────────────────────────────────────
 # Run all tests
 # ─────────────────────────────────────────────────────────
@@ -212,6 +233,8 @@ test_sats_to_btc
 test_require_command
 test_state_overwrite
 test_config_loads
+test_cargo_path_dependency_helper_available
+test_cargo_path_dependency_rejects_missing_manifest
 
 echo ""
 echo "════════════════════════════════════════"
