@@ -1,7 +1,7 @@
 // Regtest harness — bundles RPC client + wallet for integration tests.
 
 use anyhow::Result;
-use bdk_bitcoind_rpc::bitcoincore_rpc::{Auth, Client};
+use bdk_bitcoind_rpc::bitcoincore_rpc::{Auth, Client, RpcApi};
 use bdk_wallet::bitcoin::Amount;
 use bdk_wallet::Wallet;
 use std::sync::Mutex;
@@ -13,7 +13,6 @@ use std::sync::Mutex;
 pub struct RegtestHarness {
     pub wallet: Mutex<Wallet>,
     pub rpc: Client,
-    rpc_url: String,
 }
 
 pub struct RegtestHarnessBuilder {
@@ -56,11 +55,8 @@ impl RegtestHarnessBuilder {
     }
 
     pub fn build(self) -> Result<RegtestHarness> {
-        let rpc_url = format!(
-            "http://{}:{}@{}",
-            self.rpc_user, self.rpc_pass, self.rpc_url
-        );
-        let rpc = Client::new(&rpc_url, Auth::None)?;
+        let rpc_url = format!("http://{}", self.rpc_url);
+        let rpc = Client::new(&rpc_url, Auth::UserPass(self.rpc_user, self.rpc_pass))?;
 
         let descriptor = self
             .descriptor
@@ -74,7 +70,6 @@ impl RegtestHarnessBuilder {
         let harness = RegtestHarness {
             wallet: Mutex::new(wallet),
             rpc,
-            rpc_url,
         };
 
         // Sync wallet
@@ -97,29 +92,29 @@ impl RegtestHarness {
     /// Sync the wallet against the bitcoind RPC backend.
     pub fn sync(&self) -> Result<()> {
         let mut wallet = self.wallet.lock().unwrap();
-        crate::wallet::sync_wallet(&mut wallet, &self.rpc_url)
+        crate::wallet::sync_wallet(&mut wallet, &self.rpc)
     }
 
     /// Send funds to the wallet and mine a confirmation block.
     pub fn fund(&self, amount: Amount) -> Result<()> {
-        let wallet = self.wallet.lock().unwrap();
+        let mut wallet = self.wallet.lock().unwrap();
         let addr = wallet.reveal_next_address(bdk_wallet::KeychainKind::External);
-        let btc_amount = amount.to_btc();
+        let address = addr.address;
+        drop(wallet);
 
         self.rpc
-            .send_to_address(&addr.address, btc_amount, None, None, None, None, None)?;
-        self.rpc.generate_to_address(1, &addr.address)?;
+            .send_to_address(&address, amount, None, None, None, None, None, None)?;
+        self.rpc.generate_to_address(1, &address)?;
 
-        drop(wallet);
         self.sync()
     }
 
     /// Mine N blocks.
     pub fn mine_blocks(&self, n: u64) -> Result<()> {
-        let wallet = self.wallet.lock().unwrap();
+        let mut wallet = self.wallet.lock().unwrap();
         let addr = wallet.reveal_next_address(bdk_wallet::KeychainKind::External);
-        self.rpc.generate_to_address(n, &addr.address)?;
         drop(wallet);
+        self.rpc.generate_to_address(n, &addr.address)?;
         self.sync()
     }
 }

@@ -1,0 +1,5 @@
+# Build artifacts
+/target
+
+# Library crates do not commit their lockfile
+/Cargo.lock

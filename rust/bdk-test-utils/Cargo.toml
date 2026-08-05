@@ -7,6 +7,6 @@ license = "MIT"
 repository = "https://github.com/bitcoindevkit/bdk-test-toolset"
 
 [dependencies]
-bdk_wallet = "1.1"
+bdk_wallet = { version = "3.0", features = ["rusqlite"] }
 bdk_bitcoind_rpc = "0.22"
 anyhow = "1"

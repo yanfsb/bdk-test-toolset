@@ -1,12 +1,13 @@
 // Wallet lifecycle helpers.
 
 use anyhow::Result;
+use bdk_bitcoind_rpc::{bitcoincore_rpc::Client, Emitter};
 use bdk_wallet::bitcoin::Network;
-use bdk_wallet::{KeychainKind, PersistedWallet, Wallet};
+use bdk_wallet::{PersistedWallet, Wallet};
 
 /// Create a regtest wallet in memory with the given descriptors.
 pub fn create_regtest_wallet(descriptor: &str, change_descriptor: &str) -> Result<Wallet> {
-    let wallet = Wallet::create(descriptor, change_descriptor)
+    let wallet = Wallet::create(descriptor.to_owned(), change_descriptor.to_owned())
         .network(Network::Regtest)
         .create_wallet_no_persist()?;
     Ok(wallet)
@@ -18,38 +19,34 @@ pub fn create_persisted_wallet(
     change_descriptor: &str,
     db_path: &str,
 ) -> Result<PersistedWallet<bdk_wallet::rusqlite::Connection>> {
-    let wallet = Wallet::create(descriptor, change_descriptor)
+    let mut connection = bdk_wallet::rusqlite::Connection::open(db_path)?;
+    let wallet = Wallet::create(descriptor.to_owned(), change_descriptor.to_owned())
         .network(Network::Regtest)
-        .create_wallet(bdk_wallet::rusqlite::Connection::open(db_path)?)?;
+        .create_wallet(&mut connection)?;
     Ok(wallet)
 }
 
 /// Sync a wallet using the bdk_bitcoind_rpc emitter.
-pub fn sync_wallet(wallet: &mut Wallet, rpc_url: &str) -> Result<()> {
-    use bdk_bitcoind_rpc::Emitter;
-    use bdk_wallet::chain::bitcoind_rpc::BlockHash;
-    use std::collections::BTreeMap;
+pub fn sync_wallet(wallet: &mut Wallet, rpc: &Client) -> Result<()> {
+    let mut emitter = Emitter::new(
+        rpc,
+        wallet.latest_checkpoint(),
+        0,
+        wallet
+            .transactions()
+            .filter(|tx| tx.chain_position.is_unconfirmed()),
+    );
 
-    let emitter = Emitter::new(rpc_url, std::time::Duration::from_secs(10));
-
-    // Sync blocks
-    let blocks = emitter.emit(0, BlockHash::all())?;
-    for block in blocks {
+    while let Some(block) = emitter.next_block()? {
         wallet.apply_block_connected_to(
             &block.block,
-            block.height,
-            &block.connected_to,
-            &BTreeMap::new(),
+            block.block_height(),
+            block.connected_to(),
         )?;
     }
 
-    // Sync mempool
-    let mempool = emitter.emit_latest_mempool()?;
-    for tx in mempool.full_txs {
-        let _ = wallet.apply_unconfirmed_txs([(tx.tx, tx.timestamp)]);
-    }
-
-    // Commit
-    wallet.commit()?;
+    let mempool = emitter.mempool()?;
+    wallet.apply_evicted_txs(mempool.evicted);
+    wallet.apply_unconfirmed_txs(mempool.update);
     Ok(())
 }
