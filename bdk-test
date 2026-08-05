@@ -107,7 +107,7 @@ edition = "2021"
 
 [dependencies]
 bdk_wallet = { path = "../../bdk_wallet" }
-bdk_test_utils = { path = "../../bdk-test-toolset/rust/bdk-test-utils" }
+bdk-test-utils = { path = "../../bdk-test-toolset/rust/bdk-test-utils" }
 anyhow = "1"
 RUSTTOML
 

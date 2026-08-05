@@ -84,7 +84,7 @@ For PRs that need to test wallet APIs directly (not via CLI):
 
 ```rust
 // In your repro's Cargo.toml:
-// bdk_test_utils = { path = "../../bdk-test-toolset/rust/bdk-test-utils" }
+// bdk-test-utils = { path = "../../bdk-test-toolset/rust/bdk-test-utils" }
 
 use bdk_test_utils::RegtestHarness;
 
