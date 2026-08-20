@@ -1,6 +1,7 @@
 # Runtime artifacts (gitignored)
 state.env
 .data/
+.bdk-test/
 
 # OS files
 .DS_Store

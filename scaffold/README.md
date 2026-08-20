@@ -1,6 +1,7 @@
-# bdk-pr-{{PR_NAME}}-repro
+# bdk-pr{{PR_NAME}}-repro
 
-Reproduction test for [BDK PR #{{PR_NAME}}](https://github.com/bitcoindevkit/bdk_wallet/pull/{{PR_NAME}}).
+Reproduction test for BDK PR #{{PR_NAME}}. The target repository is recorded in
+`bdk-test.json` as either `bdk_wallet` or `bdk`.
 
 ## What this tests
 
@@ -20,7 +21,8 @@ This repro uses the [bdk-test-toolset](https://github.com/bitcoindevkit/bdk-test
 ```
 ~/www/btc/
 ├── bdk-test-toolset/   # The toolset
-├── bdk-pr-{{PR_NAME}}-repro/   # This repo
+├── bdk-pr{{PR_NAME}}-repro/    # This repo
+├── bdk/                # bdk checkout
 ├── bdk_wallet/         # bdk_wallet checkout
 └── bdk-cli/            # bdk-cli checkout
 ```
@@ -28,6 +30,7 @@ This repro uses the [bdk-test-toolset](https://github.com/bitcoindevkit/bdk-test
 Override paths via environment variables or edit `repro.sh`:
 
 ```bash
+export BDK_REPO=~/path/to/bdk
 export BDK_WALLET_REPO=~/path/to/bdk_wallet
 export BDK_CLI_REPO=~/path/to/bdk-cli
 ```
@@ -66,7 +69,8 @@ cargo run --release
 | Variable | Default | Description |
 |---|---|---|
 | `BDK_CLI_MODE` | `source` | `source`, `release`, or `binary` |
-| `WALLET_NAME` | `pr-{{PR_NAME}}` | Wallet name in bdk-cli |
+| `WALLET_NAME` | `pr{{PR_NAME}}` | Wallet name in bdk-cli |
+| `BDK_REPO` | (from toolset config) | Path to bdk |
 | `BDK_WALLET_REPO` | (from toolset config) | Path to bdk_wallet |
 | `BDK_CLI_REPO` | (from toolset config) | Path to bdk-cli |
 

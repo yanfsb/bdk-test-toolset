@@ -17,7 +17,7 @@ source "$TOOLSET/lib.sh"
 # ─────────────────────────────────────────────────────────
 
 # Wallet name for this repro
-WALLET_NAME="pr-{{PR_NAME}}"
+WALLET_NAME="pr{{PR_NAME}}"
 
 # bdk-cli mode: source | release | binary
 #   source  — build from local checkout with patch override

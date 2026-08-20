@@ -179,6 +179,12 @@ test_config_loads() {
     # Source config and check defaults
     source "$TOOLSET_DIR/config"
 
+    if [[ -n "${BDK_REPO:-}" ]]; then
+        green "BDK_REPO is set: ${BDK_REPO}"
+    else
+        red "BDK_REPO is not set"
+    fi
+
     if [[ -n "${BDK_WALLET_REPO:-}" ]]; then
         green "BDK_WALLET_REPO is set: ${BDK_WALLET_REPO}"
     else

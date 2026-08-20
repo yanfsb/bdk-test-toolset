@@ -69,13 +69,23 @@ _nigiri_detect_strategy() {
 # Colors and output
 # ─────────────────────────────────────────────────────────
 
-_COLOR_RESET='\033[0m'
-_COLOR_GREEN='\033[0;32m'
-_COLOR_YELLOW='\033[1;33m'
-_COLOR_RED='\033[0;31m'
-_COLOR_BLUE='\033[0;34m'
-_COLOR_CYAN='\033[0;36m'
-_COLOR_BOLD='\033[1m'
+if [[ -n "${NO_COLOR:-}" || "${BDK_TEST_PLAIN:-0}" == "1" ]]; then
+    _COLOR_RESET=''
+    _COLOR_GREEN=''
+    _COLOR_YELLOW=''
+    _COLOR_RED=''
+    _COLOR_BLUE=''
+    _COLOR_CYAN=''
+    _COLOR_BOLD=''
+else
+    _COLOR_RESET='\033[0m'
+    _COLOR_GREEN='\033[0;32m'
+    _COLOR_YELLOW='\033[1;33m'
+    _COLOR_RED='\033[0;31m'
+    _COLOR_BLUE='\033[0;34m'
+    _COLOR_CYAN='\033[0;36m'
+    _COLOR_BOLD='\033[1m'
+fi
 
 _color() { printf "%b" "$1"; }
 _reset() { printf "%b" "$_COLOR_RESET"; }

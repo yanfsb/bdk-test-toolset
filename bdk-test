@@ -8,6 +8,62 @@ set -euo pipefail
 TOOLSET_DIR="$(cd "$(dirname "$0")" && pwd)"
 export BDK_TOOLSET_DIR="$TOOLSET_DIR"
 
+REPRO_DIR="${BDK_REPRO_DIR:-}"
+OUTPUT_FORMAT="${BDK_TEST_FORMAT:-text}"
+
+require_json_tool() {
+    if ! command -v jq &>/dev/null; then
+        echo "Error: jq is required for --format json" >&2
+        return 1
+    fi
+}
+
+normalize_pr_number() {
+    local value="${1:-}"
+    value="${value#\#}"
+    value="${value#pr}"
+    if [[ ! "$value" =~ ^[0-9]+$ ]]; then
+        echo "Error: PR name must be a number (for example: 500)" >&2
+        return 1
+    fi
+    printf "%s" "$value"
+}
+
+repro_dir() {
+    if [[ -n "$REPRO_DIR" ]]; then
+        printf "%s" "$REPRO_DIR"
+    else
+        printf "%s" "$PWD"
+    fi
+}
+
+write_run_report() {
+    local report_path="$1"
+    local exit_code="$2"
+    local started_epoch="$3"
+    local started_at="$4"
+    local finished_at
+    local finished_epoch
+    local duration
+
+    require_json_tool || return 1
+    finished_epoch="$(date +%s)"
+    finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    duration=$((finished_epoch - started_epoch))
+    mkdir -p "$(dirname "$report_path")"
+    jq -n \
+        --arg repro_dir "$(repro_dir)" \
+        --arg started_at "$started_at" \
+        --arg finished_at "$finished_at" \
+        --argjson duration_seconds "$duration" \
+        --argjson exit_code "$exit_code" \
+        '{schema_version: 1, command: "run", repro_dir: $repro_dir,
+          status: (if $exit_code == 0 then "passed" else "failed" end),
+          exit_code: $exit_code, started_at: $started_at,
+          finished_at: $finished_at, duration_seconds: $duration_seconds}' \
+        > "$report_path"
+}
+
 # ─────────────────────────────────────────────────────────
 # Help
 # ─────────────────────────────────────────────────────────
@@ -16,13 +72,20 @@ usage() {
     cat <<EOF
 bdk-test — BDK PR reproduction test toolset
 
-Usage: bdk-test <command> [args...]
+Usage: bdk-test [global-options] <command> [args...]
+
+Global options:
+  --repro-dir <path>  Run against an explicit repro directory
+  --format <format>   text (default) or json for inspect/lint
 
 Commands:
-  new <name>          Scaffold a new PR repro directory
-  new <name> --rust   Scaffold with Rust crate template
-  run                 Run repro.sh in the current directory
+  new <number>        Scaffold a PR repro as bdk-pr<number>-repro
+  new <number> --rust Scaffold with Rust crate template
+  new <number> --target bdk|bdk_wallet
+  inspect             Inspect config and repro metadata without side effects
+  run                 Run repro.sh in the selected repro directory
   run --step <N>      Run a specific numbered script (multi-step mode)
+  run --report <path> Write a machine-readable run report
   lint                Validate scripts (bash -n + structural checks)
   clean               Stop nigiri services
   clean --purge       Stop nigiri + remove .data/ and state.env
@@ -31,7 +94,9 @@ Commands:
 
 Environment:
   BDK_TOOLSET_DIR     Path to the toolset (default: auto-detected)
+  BDK_REPRO_DIR       Default repro directory
   BDK_TEST_DEBUG=1    Enable verbose command output
+  NO_COLOR=1          Disable ANSI output from lib.sh
 
 Config: $TOOLSET_DIR/config
 Library: $TOOLSET_DIR/lib.sh
@@ -56,20 +121,40 @@ cmd_version() {
 # ─────────────────────────────────────────────────────────
 
 cmd_new() {
-    local name="$1"
-    local mode="${2:-simple}"
+    local raw_name="${1:-}"
+    local mode="simple"
+    local target_repo="${BDK_TEST_TARGET:-bdk_wallet}"
 
-    if [[ -z "$name" ]]; then
-        echo "Usage: bdk-test new <name> [--rust]" >&2
-        exit 1
+    shift || true
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --rust) mode="--rust"; shift ;;
+            --target)
+                target_repo="${2:-}"
+                shift 2
+                ;;
+            *) shift ;;
+        esac
+    done
+
+    if [[ -z "$raw_name" ]]; then
+        echo "Usage: bdk-test new <number> [--rust] [--target bdk|bdk_wallet]" >&2
+        return 1
+    fi
+
+    local name
+    name="$(normalize_pr_number "$raw_name")" || return 1
+    if [[ "$target_repo" != "bdk" && "$target_repo" != "bdk_wallet" ]]; then
+        echo "Error: target must be bdk or bdk_wallet" >&2
+        return 1
     fi
 
     local target
     # Resolve target relative to btc directory
     if [[ "$PWD" == "$TOOLSET_DIR" || "$PWD" == "$TOOLSET_DIR/"* ]]; then
-        target="$(dirname "$TOOLSET_DIR")/bdk-${name}-repro"
+        target="$(dirname "$TOOLSET_DIR")/bdk-pr${name}-repro"
     else
-        target="$PWD/bdk-${name}-repro"
+        target="$PWD/bdk-pr${name}-repro"
     fi
 
     if [[ -d "$target" ]]; then
@@ -80,8 +165,12 @@ cmd_new() {
     echo "Scaffolding PR repro: ${target}"
 
     # Base files
+    local repro_template="$TOOLSET_DIR/scaffold/repro.sh"
+    if [[ "$target_repo" == "bdk" ]]; then
+        repro_template="$TOOLSET_DIR/scaffold/repro-bdk.sh"
+    fi
     mkdir -p "$target/patches"
-    cp "$TOOLSET_DIR/scaffold/repro.sh" "$target/repro.sh"
+    cp "$repro_template" "$target/repro.sh"
     cp "$TOOLSET_DIR/scaffold/README.md" "$target/README.md"
     cp "$TOOLSET_DIR/scaffold/.gitignore" "$target/.gitignore"
 
@@ -138,6 +227,27 @@ fn main() -> anyhow::Result<()> {
 }
 RUSTSRC
         }
+        if [[ "$target_repo" == "bdk" ]]; then
+            cat > "$target/rust-repro/Cargo.toml" <<RUSTTOML
+[package]
+name = "pr-${name}-repro"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+bdk_chain = { path = "../../bdk/crates/chain" }
+anyhow = "1"
+RUSTTOML
+            cat > "$target/rust-repro/src/main.rs" <<RUSTSRC
+// PR #${name} reproduction for the bdk workspace.
+// Add the smallest failing or validating case for the affected crate here.
+
+fn main() -> anyhow::Result<()> {
+    println!("PR #${name}: bdk target scaffold");
+    Ok(())
+}
+RUSTSRC
+        fi
         echo "  + Rust crate template (rust-repro/)"
     fi
 
@@ -155,11 +265,22 @@ RUSTSRC
         sed -i "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-comments.md"
     fi
 
+    local repository_url="https://github.com/bitcoindevkit/${target_repo}/pull/${name}"
+    cat > "$target/bdk-test.json" <<MANIFEST
+{
+  "schema_version": 1,
+  "repository": "${target_repo}",
+  "pr_number": ${name},
+  "pr_url": "${repository_url}",
+  "wallet_name": "pr${name}"
+}
+MANIFEST
+
     chmod +x "$target/repro.sh"
 
     echo ""
     echo "Done! Next steps:"
-    echo "  cd bdk-${name}-repro"
+    echo "  cd bdk-pr${name}-repro"
     echo "  # Edit repro.sh with your PR-specific test logic"
     echo "  bdk-test run"
 }
@@ -170,32 +291,154 @@ RUSTSRC
 
 cmd_run() {
     local step_num=""
+    local report_path=""
+    local script=""
+    local started_epoch="$(date +%s)"
+    local started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local rc=0
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --step) step_num="$2"; shift 2 ;;
+            --step) step_num="${2:-}"; shift 2 ;;
+            --report) report_path="${2:-}"; shift 2 ;;
             *) shift ;;
         esac
     done
 
     if [[ -n "$step_num" ]]; then
-        # Run a specific numbered script
-        local script
-        script="$(echo "${step_num}"-*.sh 2>/dev/null | head -1)"
-        if [[ ! -f "$script" ]]; then
-            echo "Error: no script found matching: ${step_num}-*.sh" >&2
-            exit 1
-        fi
-        echo "Running: ${script}"
-        bash "$script"
+        script="$(printf '%s\n' "${step_num}"-*.sh 2>/dev/null | head -1)"
     elif [[ -f "repro.sh" ]]; then
-        echo "Running: repro.sh"
-        bash repro.sh
-    else
-        echo "Error: no repro.sh found in current directory" >&2
-        echo "Run 'bdk-test new <name>' first, or cd into a repro directory." >&2
-        exit 1
+        script="repro.sh"
     fi
+
+    if [[ -z "$script" || ! -f "$script" ]]; then
+        echo "Error: no repro script found in $(repro_dir)" >&2
+        echo "Run 'bdk-test new <number>' first, or pass --repro-dir." >&2
+        rc=1
+    else
+        echo "Running: ${script}"
+        set +e
+        bash "$script"
+        rc=$?
+        set -e
+    fi
+
+    if [[ -n "$report_path" ]]; then
+        write_run_report "$report_path" "$rc" "$started_epoch" "$started_at" || return 1
+    fi
+    return "$rc"
+}
+
+# ─────────────────────────────────────────────────────────
+# inspect
+# ─────────────────────────────────────────────────────────
+
+cmd_inspect() {
+    local directory
+    local manifest
+    local manifest_present=false
+    local repository="bdk_wallet"
+    local pr_number=""
+    local pr_url=""
+    local wallet_name=""
+    local toolset_version="dev"
+    local nigiri_strategy="unavailable"
+    local bdk_repo=""
+    local wallet_repo=""
+    local cli_repo=""
+    local warnings=""
+    local has_repro=false
+    local has_step_scripts=false
+
+    directory="$(repro_dir)"
+    manifest="$directory/bdk-test.json"
+    if [[ ! -d "$directory" ]]; then
+        echo "Error: repro directory does not exist: $directory" >&2
+        return 1
+    fi
+
+    if [[ -f "$TOOLSET_DIR/config" ]]; then
+        # shellcheck disable=SC1091
+        source "$TOOLSET_DIR/config"
+    fi
+
+    if command -v git &>/dev/null; then
+        toolset_version="$(git -C "$TOOLSET_DIR" describe --tags --always 2>/dev/null || echo dev)"
+    fi
+    if command -v nigiri &>/dev/null; then
+        nigiri_strategy="cli"
+    elif command -v docker &>/dev/null && [[ -f "${NIGIRI_DIR:-}/docker-compose.yml" ]]; then
+        nigiri_strategy="compose"
+    elif command -v docker &>/dev/null; then
+        nigiri_strategy="docker"
+    fi
+
+    if [[ -f "$manifest" ]]; then
+        manifest_present=true
+        require_json_tool || return 1
+        repository="$(jq -r '.repository // "bdk_wallet"' "$manifest")"
+        pr_number="$(jq -r '.pr_number // ""' "$manifest")"
+        pr_url="$(jq -r '.pr_url // ""' "$manifest")"
+        wallet_name="$(jq -r '.wallet_name // ""' "$manifest")"
+    else
+        warnings="missing bdk-test.json"
+    fi
+
+    bdk_repo="${BDK_REPO:-$HOME/www/btc/bdk}"
+    wallet_repo="${BDK_WALLET_REPO:-$HOME/www/btc/bdk_wallet}"
+    cli_repo="${BDK_CLI_REPO:-$HOME/www/btc/bdk-cli}"
+    [[ -d "$bdk_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_REPO"
+    [[ -d "$wallet_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_WALLET_REPO"
+    [[ -d "$cli_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_CLI_REPO"
+    [[ -f "$directory/repro.sh" ]] && has_repro=true
+    compgen -G "$directory/[0-9][0-9]-*.sh" >/dev/null 2>&1 && has_step_scripts=true
+    if [[ "$has_repro" != true && "$has_step_scripts" != true ]]; then
+        warnings="${warnings:+$warnings; }missing repro.sh or numbered scripts"
+    fi
+
+    if [[ "$OUTPUT_FORMAT" == "json" ]]; then
+        require_json_tool || return 1
+        jq -n \
+            --arg repro_dir "$directory" \
+            --arg toolset_version "$toolset_version" \
+            --arg repository "$repository" \
+            --arg pr_number "$pr_number" \
+            --arg pr_url "$pr_url" \
+            --arg wallet_name "$wallet_name" \
+            --arg nigiri_strategy "$nigiri_strategy" \
+            --arg bdk_repo "$bdk_repo" \
+            --arg wallet_repo "$wallet_repo" \
+            --arg cli_repo "$cli_repo" \
+            --arg warnings "$warnings" \
+            --argjson manifest_present "$manifest_present" \
+            '{schema_version: 1, command: "inspect", repro_dir: $repro_dir,
+              toolset_version: $toolset_version,
+              manifest: {present: $manifest_present, repository: $repository,
+                pr_number: $pr_number, pr_url: $pr_url, wallet_name: $wallet_name},
+              config: {bdk_repo: $bdk_repo, bdk_wallet_repo: $wallet_repo,
+                bdk_cli_repo: $cli_repo, nigiri_strategy: $nigiri_strategy},
+              artifacts: {repro_script: ("\($repro_dir)/repro.sh"),
+                review_notes: ("\($repro_dir)/notes"), manifest: ("\($repro_dir)/bdk-test.json")},
+              warnings: (if $warnings == "" then [] else ($warnings | split("; ")) end)}'
+        return 0
+    fi
+
+    cat <<EOF
+bdk-test inspect
+  repro directory: $directory
+  toolset version: $toolset_version
+  manifest:        $manifest_present
+  repository:      $repository
+  PR:              ${pr_number:-unknown}
+  PR URL:          ${pr_url:-unknown}
+  wallet:          ${wallet_name:-unknown}
+  BDK repo:        $bdk_repo
+  bdk_wallet repo: $wallet_repo
+  bdk-cli repo:    $cli_repo
+  Nigiri strategy: $nigiri_strategy
+  repro.sh:        $([[ "$has_repro" == true ]] && echo present || ([[ "$has_step_scripts" == true ]] && echo numbered-scripts || echo missing))
+  warnings:        ${warnings:-none}
+EOF
 }
 
 # ─────────────────────────────────────────────────────────
@@ -203,6 +446,19 @@ cmd_run() {
 # ─────────────────────────────────────────────────────────
 
 cmd_lint() {
+    if [[ "$OUTPUT_FORMAT" == "json" ]]; then
+        local output
+        local rc
+        set +e
+        output="$(OUTPUT_FORMAT=text cmd_lint 2>&1)"
+        rc=$?
+        set -e
+        require_json_tool || return 1
+        jq -n --arg output "$output" --argjson exit_code "$rc" \
+            '{schema_version: 1, command: "lint", status: (if $exit_code == 0 then "passed" else "failed" end), exit_code: $exit_code, output: $output}'
+        return "$rc"
+    fi
+
     echo "Linting..."
 
     local errors=0
@@ -364,22 +620,52 @@ cmd_status() {
 # ─────────────────────────────────────────────────────────
 
 main() {
-    local cmd="${1:-}"
+    local cmd=""
+    local -a positional=()
 
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --repro-dir)
+                REPRO_DIR="${2:-}"
+                shift 2
+                ;;
+            --format)
+                OUTPUT_FORMAT="${2:-text}"
+                shift 2
+                ;;
+            *)
+                positional+=("$1")
+                shift
+                ;;
+        esac
+    done
+
+    set -- "${positional[@]}"
+    cmd="${1:-}"
+    if [[ "$OUTPUT_FORMAT" != "text" && "$OUTPUT_FORMAT" != "json" ]]; then
+        echo "Error: format must be text or json" >&2
+        return 1
+    fi
+    if [[ -n "$REPRO_DIR" && "$cmd" != "new" && "$cmd" != "version" && "$cmd" != "help" && "$cmd" != "--help" && "$cmd" != "-h" ]]; then
+        if [[ ! -d "$REPRO_DIR" ]]; then
+            echo "Error: repro directory does not exist: $REPRO_DIR" >&2
+            return 1
+        fi
+        cd "$REPRO_DIR"
+    fi
+
+    shift || true
     case "$cmd" in
         new)
-            shift
             cmd_new "$@"
             ;;
         run)
-            shift
             cmd_run "$@"
             ;;
         lint)
             cmd_lint
             ;;
         clean)
-            shift
             cmd_clean "$@"
             ;;
         status)
@@ -391,10 +677,13 @@ main() {
         help|--help|-h|"")
             usage
             ;;
+        inspect)
+            cmd_inspect "$@"
+            ;;
         *)
             echo "Unknown command: ${cmd}" >&2
             echo "Run 'bdk-test help' for usage." >&2
-            exit 1
+            return 1
             ;;
     esac
 }

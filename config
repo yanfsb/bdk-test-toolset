@@ -1,6 +1,9 @@
 # bdk-test-toolset — global default paths
 # Override any of these via environment variable or per-repro in repro.sh.
 
+# Path to the bdk repository checkout (chain/core/backends workspace)
+BDK_REPO="${BDK_REPO:-$HOME/www/btc/bdk}"
+
 # Path to bdk_wallet checkout (your working repo)
 BDK_WALLET_REPO="${BDK_WALLET_REPO:-$HOME/www/btc/bdk_wallet}"
 
