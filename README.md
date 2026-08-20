@@ -5,6 +5,16 @@ Reusable testing toolkit for creating and running BDK PR reproduction tests.
 **Pattern:** PR repros **reference** the toolset — they don't copy it.
 Think Bitcoin Core's `test/functional/test_framework/`, but for BDK.
 
+The toolset supports three equivalent collaboration modes:
+
+- **Human writable:** a person edits `repro.sh` and runs the CLI directly.
+- **AI assisted:** an agent proposes edits and commands; a person approves each phase.
+- **AI handled:** an agent owns an authorized phase inside an explicit repro directory.
+
+The core remains independent of any agent. Skills are distributed with the toolset,
+and the CLI is also suitable for scripts and CI. Agents never gain permission to
+publish GitHub reviews or purge runtime data automatically.
+
 ## Quick start
 
 ```bash
@@ -36,14 +46,18 @@ vim repro.sh
 │   ├── scaffold/              ← Templates for `bdk-test new`
 │   ├── rust/bdk-test-utils/   ← Rust crate (optional)
 │   ├── examples/              ← Reference repros
-│   └── tests/                 ← Toolset self-tests
+│   ├── docs/                  ← Authoring and automation contracts
+│   ├── skills/                ← Agent Skills-compatible workflows
+│   └── tests/                 ← Toolset self-tests and CLI contract tests
 │
 ├── bdk_wallet/                ← Your working repo (external)
 ├── bdk-cli/                   ← Your working repo (external)
 │
 └── bdk-pr500-repro/           ← Created by `bdk-test new 500`
+    ├── bdk-test.json          ← Versioned, non-secret repro metadata
     ├── repro.sh               ← Only PR-specific logic
-    ├── README.md
+    ├── notes/                  ← Review tracing and draft comments
+    ├── .bdk-test/             ← Runtime reports and logs (gitignored)
     └── .gitignore
 ```
 
@@ -68,14 +82,17 @@ This gives you:
 ### 2. The CLI (`bdk-test`)
 
 ```bash
-bdk-test new 500         # Scaffold a new PR repro
-bdk-test new 500 --rust  # Scaffold with Rust crate template
-bdk-test run             # Run repro.sh
-bdk-test lint            # Validate script structure
-bdk-test clean           # Stop nigiri
-bdk-test clean --purge   # Stop nigiri + wipe data
-bdk-test status          # Show current state
-bdk-test version         # Toolset version
+bdk-test new 500                    # Scaffold bdk-pr500-repro
+bdk-test new 500 --rust             # Scaffold with Rust crate template
+bdk-test new 500 --target bdk       # Scaffold a bdk PR repro
+bdk-test inspect --format json      # Inspect metadata for agents/CI
+bdk-test --repro-dir ../bdk-pr500-repro run --report .bdk-test/run.json
+bdk-test lint                       # Validate script structure
+bdk-test lint --format json         # Structured lint result
+bdk-test clean                      # Stop nigiri
+bdk-test clean --purge              # Stop nigiri + wipe data
+bdk-test status                     # Show current state
+bdk-test version                    # Toolset version
 ```
 
 ### 3. The Rust crate (`bdk-test-utils`)
@@ -117,11 +134,11 @@ commit, and patch configuration as `CARGO_PATH_DEPENDENCY_*` variables.
 
 ## Dependencies
 
-The toolset does NOT clone or manage `bdk_wallet` and `bdk-cli` for you. 
-It references paths from its `config` file:
+The toolset does NOT clone, fetch, or manage branches in `bdk`, `bdk_wallet`, or `bdk-cli` for you. It references paths from its `config` file:
 
 ```bash
 # bdk-test-toolset/config
+BDK_REPO=~/your_path/bdk
 BDK_WALLET_REPO=~/your_path/bdk_wallet
 BDK_CLI_REPO=~/your_path/bdk-cli
 ```
@@ -185,8 +202,13 @@ step "Verify fix" && { ...; }
 
 | Variable | Default | Description |
 |---|---|---|
+| `BDK_REPO` | `~/your_path/bdk` | Path to bdk checkout |
 | `BDK_WALLET_REPO` | `~/your_path/bdk_wallet` | Path to bdk_wallet checkout |
 | `BDK_CLI_REPO` | `~/your_path/bdk-cli` | Path to bdk-cli checkout |
+| `BDK_TEST_TARGET` | `bdk_wallet` | Default target for new repros (`bdk` or `bdk_wallet`) |
+| `BDK_REPRO_DIR` | current directory | Default repro directory for CLI commands |
+| `BDK_TEST_FORMAT` | `text` | Default output format (`text` or `json`) |
+| `NO_COLOR` | unset | Set to `1` to suppress ANSI output |
 | `NIGIRI_DIR` | `~/Library/Application Support/Nigiri` | Nigiri installation |
 | `RPC_USER` / `RPC_PASS` | `admin1` / `123` | Bitcoin RPC credentials |
 | `RPC_PORT` | `18443` | Regtest RPC port |
@@ -198,7 +220,15 @@ step "Verify fix" && { ...; }
 
 ```bash
 bash tests/test_lib.sh
+bash tests/test_cli.sh
 ```
+
+The CLI contract tests do not require Docker, Nigiri, or a BDK checkout. They
+cover the versioned manifest, explicit repro paths, structured inspection,
+lint output, run reports, exit codes, and `NO_COLOR` behavior.
+
+See [`docs/authoring.md`](docs/authoring.md) for writing repros and
+[`docs/automation.md`](docs/automation.md) for the human/CI/agent contract.
 
 ## License
 

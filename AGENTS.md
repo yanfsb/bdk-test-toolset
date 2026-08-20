@@ -4,7 +4,8 @@
 
 - **Toolset is sourced, never copied.** Every PR repro does `source "../bdk-test-toolset/lib.sh"`. Think Bitcoin Core's `test_framework/` pattern.
 - **Three layers:** `lib.sh` (shared library) → `bdk-test` (CLI entry point) → `scaffold/` (templates for `bdk-test new`).
-- **The toolset owns no dependencies.** It references `bdk_wallet` and `bdk-cli` at paths configured in `config` or env vars. It never clones or manages branches.
+- **The toolset owns no dependencies.** It references `bdk`, `bdk_wallet`, and `bdk-cli` at paths configured in `config` or env vars. It never clones, fetches, or manages branches.
+- **The CLI is agent-neutral.** Humans, AI-assisted workflows, AI-handled phases, and CI use the same commands. Structured output is additive; human-readable text remains the default.
 - **Nigiri auto-detects strategy at runtime:** `nigiri` CLI → `docker compose` with Nigiri dir → raw `docker`. Cached after first detection.
 
 ## Key commands
@@ -19,6 +20,9 @@ bash tests/test_lib.sh
 
 # Run a repro
 cd ../bdk-pr500-repro && ../bdk-test-toolset/bdk-test run
+
+# Inspect a repro without starting services
+../bdk-test-toolset/bdk-test --repro-dir "$PWD" inspect --format json
 
 # Lint (bash -n on all .sh files + structural checks)
 cd ../bdk-pr500-repro && ../bdk-test-toolset/bdk-test lint
@@ -50,7 +54,7 @@ Callers capture with `$(require_state KEY)`. The `load_state` function also work
 
 ### `bdk-test new` resolves relative to `$PWD`, not the toolset
 
-Running `./bdk-test-toolset/bdk-test new 500` from `~/www/btc/` creates `~/www/btc/bdk-pr500-repro/`. Running it from `~/www/btc/bdk-test-toolset/` creates `~/www/btc/bdk-pr500-repro/` too (the CLI resolves up one level when `$PWD` is inside the toolset).
+Running `./bdk-test-toolset/bdk-test new 500` from `~/www/btc/` creates `~/www/btc/bdk-pr500-repro/`. Running it from `~/www/btc/bdk-test-toolset/` creates the same sibling directory (the CLI resolves up one level when `$PWD` is inside the toolset). Existing repros with older names remain usable through `--repro-dir`.
 
 ## Config precedence (highest to lowest)
 
@@ -62,6 +66,8 @@ This matters when testing with forks — set the env var or edit `repro.sh` at t
 
 ## State file conventions
 
+- `bdk-test.json` is versioned, non-secret repro metadata.
+- `.bdk-test/` contains runtime reports and logs and is gitignored.
 - File: `$PWD/state.env` (overridable via `STATE_FILE` env var)
 - Format: `export KEY='value'` (shell-sourceable)
 - Keys are plain strings (no quoting in key name)
