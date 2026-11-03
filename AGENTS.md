@@ -54,13 +54,13 @@ Callers capture with `$(require_state KEY)`. The `load_state` function also work
 
 ### `bdk-test new` resolves relative to `$PWD`, not the toolset
 
-Running `./bdk-test-toolset/bdk-test new 500` from `~/www/btc/` creates `~/www/btc/bdk-pr500-repro/`. Running it from `~/www/btc/bdk-test-toolset/` creates the same sibling directory (the CLI resolves up one level when `$PWD` is inside the toolset). Existing repros with older names remain usable through `--repro-dir`.
+Running `bdk-test new 500` from the BDK test scope creates `bdk-repos/bdk-tests/repros/bdk-pr500-repro/`. Running it from inside the toolset uses the same scope repro directory (the CLI resolves the toolset's parent and `repros/`). Existing repros with older names remain usable through `--repro-dir`.
 
 ## Config precedence (highest to lowest)
 
 1. Environment variable (`export BDK_WALLET_REPO=...`)
 2. `bdk-test-toolset/config` file
-3. Fallback relative path (`../bdk_wallet` relative to toolset dir)
+3. Fallback relative path (`../../bdk_wallet` relative to toolset dir)
 
 This matters when testing with forks — set the env var or edit `repro.sh` at the top, don't modify the global config.
 

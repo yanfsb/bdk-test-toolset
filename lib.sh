@@ -526,8 +526,8 @@ bdk_cli_build_source() {
         esac
     done
 
-    local wallet_repo="${BDK_WALLET_REPO:-$BDK_TOOLSET_DIR/../bdk_wallet}"
-    local cli_repo="${BDK_CLI_REPO:-$BDK_TOOLSET_DIR/../bdk-cli}"
+    local wallet_repo="${BDK_WALLET_REPO:-$BDK_TOOLSET_DIR/../../bdk_wallet}"
+    local cli_repo="${BDK_CLI_REPO:-$BDK_TOOLSET_DIR/../../bdk-cli}"
 
     # Validate repos exist
     if [[ ! -d "$wallet_repo/.git" ]]; then

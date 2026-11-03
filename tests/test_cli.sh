@@ -43,7 +43,7 @@ pass "scaffold writes a versioned manifest"
 [[ -f "$TMP_DIR/bdk-pr124-repro/rust-repro/Cargo.toml" ]] || fail "bdk target writes a Rust repro"
 grep -q 'bdk target' "$TMP_DIR/bdk-pr124-repro/repro.sh" \
     || fail "bdk target uses the bdk-oriented bash scaffold"
-grep -q 'bdk_chain.*../../bdk/crates/chain' "$TMP_DIR/bdk-pr124-repro/rust-repro/Cargo.toml" \
+grep -q 'bdk_chain.*../../../../bdk/crates/chain' "$TMP_DIR/bdk-pr124-repro/rust-repro/Cargo.toml" \
     || fail "bdk target uses the bdk workspace dependency"
 pass "target-specific Rust scaffolding works"
 

@@ -26,8 +26,8 @@ WALLET_NAME="pr{{PR_NAME}}"
 BDK_CLI_MODE="${BDK_CLI_MODE:-source}"
 
 # Override these if testing with forks or specific branches:
-# BDK_WALLET_REPO="$HOME/www/btc/bdk_wallet"
-# BDK_CLI_REPO="$HOME/www/btc/bdk-cli"
+# BDK_WALLET_REPO="$HOME/www/btc/bdk-repos/bdk_wallet"
+# BDK_CLI_REPO="$HOME/www/btc/bdk-repos/bdk-cli"
 # BDK_CLI_VERSION="X.Y.Z"    # for release mode
 
 # ─────────────────────────────────────────────────────────

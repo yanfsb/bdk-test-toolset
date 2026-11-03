@@ -152,7 +152,7 @@ cmd_new() {
     local target
     # Resolve target relative to btc directory
     if [[ "$PWD" == "$TOOLSET_DIR" || "$PWD" == "$TOOLSET_DIR/"* ]]; then
-        target="$(dirname "$TOOLSET_DIR")/bdk-pr${name}-repro"
+        target="$(dirname "$TOOLSET_DIR")/repros/bdk-pr${name}-repro"
     else
         target="$PWD/bdk-pr${name}-repro"
     fi
@@ -195,8 +195,8 @@ version = "0.0.1"
 edition = "2021"
 
 [dependencies]
-bdk_wallet = { path = "../../bdk_wallet" }
-bdk-test-utils = { path = "../../bdk-test-toolset/rust/bdk-test-utils" }
+bdk_wallet = { path = "../../../../bdk_wallet" }
+bdk-test-utils = { path = "../../../bdk-test-toolset/rust/bdk-test-utils" }
 anyhow = "1"
 RUSTTOML
 
@@ -235,7 +235,7 @@ version = "0.0.1"
 edition = "2021"
 
 [dependencies]
-bdk_chain = { path = "../../bdk/crates/chain" }
+bdk_chain = { path = "../../../../bdk/crates/chain" }
 anyhow = "1"
 RUSTTOML
             cat > "$target/rust-repro/src/main.rs" <<RUSTSRC
@@ -384,9 +384,9 @@ cmd_inspect() {
         warnings="missing bdk-test.json"
     fi
 
-    bdk_repo="${BDK_REPO:-$HOME/www/btc/bdk}"
-    wallet_repo="${BDK_WALLET_REPO:-$HOME/www/btc/bdk_wallet}"
-    cli_repo="${BDK_CLI_REPO:-$HOME/www/btc/bdk-cli}"
+    bdk_repo="${BDK_REPO:-$HOME/www/btc/bdk-repos/bdk}"
+    wallet_repo="${BDK_WALLET_REPO:-$HOME/www/btc/bdk-repos/bdk_wallet}"
+    cli_repo="${BDK_CLI_REPO:-$HOME/www/btc/bdk-repos/bdk-cli}"
     [[ -d "$bdk_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_REPO"
     [[ -d "$wallet_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_WALLET_REPO"
     [[ -d "$cli_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_CLI_REPO"

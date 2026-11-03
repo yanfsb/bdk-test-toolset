@@ -2,13 +2,13 @@
 # Override any of these via environment variable or per-repro in repro.sh.
 
 # Path to the bdk repository checkout (chain/core/backends workspace)
-BDK_REPO="${BDK_REPO:-$HOME/www/btc/bdk}"
+BDK_REPO="${BDK_REPO:-$HOME/www/btc/bdk-repos/bdk}"
 
 # Path to bdk_wallet checkout (your working repo)
-BDK_WALLET_REPO="${BDK_WALLET_REPO:-$HOME/www/btc/bdk_wallet}"
+BDK_WALLET_REPO="${BDK_WALLET_REPO:-$HOME/www/btc/bdk-repos/bdk_wallet}"
 
 # Path to bdk-cli checkout
-BDK_CLI_REPO="${BDK_CLI_REPO:-$HOME/www/btc/bdk-cli}"
+BDK_CLI_REPO="${BDK_CLI_REPO:-$HOME/www/btc/bdk-repos/bdk-cli}"
 
 # Nigiri installation directory (macOS default)
 NIGIRI_DIR="${NIGIRI_DIR:-$HOME/Library/Application Support/Nigiri}"
