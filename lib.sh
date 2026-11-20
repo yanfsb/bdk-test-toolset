@@ -22,6 +22,7 @@ fi
 
 # Load global config (can be overridden by env vars or repro.sh)
 if [[ -f "$BDK_TOOLSET_DIR/config" ]]; then
+    # shellcheck source=config
     source "$BDK_TOOLSET_DIR/config"
 fi
 
@@ -76,6 +77,7 @@ if [[ -n "${NO_COLOR:-}" || "${BDK_TEST_PLAIN:-0}" == "1" ]]; then
     _COLOR_RED=''
     _COLOR_BLUE=''
     _COLOR_CYAN=''
+    # shellcheck disable=SC2034
     _COLOR_BOLD=''
 else
     _COLOR_RESET='\033[0m'
@@ -84,6 +86,7 @@ else
     _COLOR_RED='\033[0;31m'
     _COLOR_BLUE='\033[0;34m'
     _COLOR_CYAN='\033[0;36m'
+    # shellcheck disable=SC2034
     _COLOR_BOLD='\033[1m'
 fi
 
@@ -115,21 +118,92 @@ require_command() {
     fi
 }
 
+_is_git_repo() {
+    local path="$1"
+    [[ -d "$path" && ( -d "$path/.git" || -f "$path/.git" ) ]] || return 1
+    if command -v git &>/dev/null; then
+        git -C "$path" rev-parse --is-inside-work-tree &>/dev/null
+        return $?
+    fi
+    return 0
+}
+
+_num_gt() {
+    local a="$1"
+    local b="$2"
+    if [[ "$a" =~ ^-?[0-9]+$ && "$b" =~ ^-?[0-9]+$ ]]; then
+        local a_sign="" b_sign=""
+        [[ "$a" == -* ]] && { a_sign="-"; a="${a#-}"; }
+        [[ "$b" == -* ]] && { b_sign="-"; b="${b#-}"; }
+        local a_val=$(( ${a_sign}10#${a} ))
+        local b_val=$(( ${b_sign}10#${b} ))
+        (( a_val > b_val ))
+        return $?
+    fi
+    if [[ ! "$a" =~ ^-?([0-9]+(\.[0-9]*)?|\.[0-9]+)$ || ! "$b" =~ ^-?([0-9]+(\.[0-9]*)?|\.[0-9]+)$ ]]; then
+        fail "Numeric comparison requires valid numbers (got '${a}' and '${b}')"
+    fi
+    awk -v a="$a" -v b="$b" 'BEGIN { exit !(a + 0 > b + 0) }'
+}
+
 btc_to_sats() {
     # Usage: btc_to_sats 1.5  -> 150000000
-    if command -v bc &>/dev/null; then
-        printf "%.0f" "$(echo "$1 * 100000000" | bc)"
+    local input="${1:?btc amount is required}"
+    local sign=""
+    case "$input" in
+        -*) sign="-"; input="${input#-}" ;;
+        +*) input="${input#+}" ;;
+    esac
+
+    if [[ ! "$input" =~ ^([0-9]+(\.[0-9]*)?|\.[0-9]+)$ ]]; then
+        fail "Invalid BTC amount: $1"
+    fi
+
+    local whole="${input%%.*}"
+    local frac=""
+    if [[ "$input" == *.* ]]; then
+        frac="${input#*.}"
+    fi
+    whole="${whole:-0}"
+
+    local round_digit="${frac:8:1}"
+    frac="${frac:0:8}"
+    while [[ ${#frac} -lt 8 ]]; do
+        frac="${frac}0"
+    done
+
+    local sats=$(( 10#${whole} * 100000000 + 10#${frac} ))
+    if [[ -n "$round_digit" && "$round_digit" -ge 5 ]]; then
+        sats=$(( sats + 1 ))
+    fi
+
+    if [[ "$sats" -eq 0 ]]; then
+        printf "0"
     else
-        fail "bc is required for btc_to_sats"
+        printf "%s%d" "$sign" "$sats"
     fi
 }
 
 sats_to_btc() {
-    if command -v bc &>/dev/null; then
-        printf "%.8f" "$(echo "scale=8; $1 / 100000000" | bc)"
-    else
-        fail "bc is required for sats_to_btc"
+    # Usage: sats_to_btc 150000000 -> 1.50000000
+    local input="${1:?satoshi amount is required}"
+    local sign=""
+    case "$input" in
+        -*) sign="-"; input="${input#-}" ;;
+        +*) input="${input#+}" ;;
+    esac
+
+    if [[ ! "$input" =~ ^[0-9]+$ ]]; then
+        fail "Invalid satoshi amount: $1"
     fi
+
+    local sats=$(( 10#${input} ))
+    local whole=$(( sats / 100000000 ))
+    local frac=$(( sats % 100000000 ))
+    if [[ "$sats" -eq 0 ]]; then
+        sign=""
+    fi
+    printf "%s%d.%08d" "$sign" "$whole" "$frac"
 }
 
 wait_for() {
@@ -137,12 +211,12 @@ wait_for() {
     local cmd="${1:?}"
     local timeout="${2:-30}"
     local interval="${3:-0.5}"
-    local elapsed=0
+    local elapsed="0"
 
     while ! eval "$cmd" &>/dev/null; do
         sleep "$interval"
-        elapsed="$(echo "$elapsed + $interval" | bc)"
-        if (( $(echo "$elapsed > $timeout" | bc -l) )); then
+        elapsed="$(awk -v e="$elapsed" -v i="$interval" 'BEGIN { printf "%.6f", e + i }')"
+        if awk -v e="$elapsed" -v t="$timeout" 'BEGIN { exit !(e > t) }'; then
             fail "Timeout after ${timeout}s waiting for: $cmd"
         fi
     done
@@ -306,7 +380,7 @@ assert_gt() {
     local actual="$1"
     local threshold="$2"
     local msg="${3:-}"
-    if ! (( $(echo "$actual > $threshold" | bc -l) )); then
+    if ! _num_gt "$actual" "$threshold"; then
         fail "${msg:+$msg: }expected > ${threshold}, got ${actual}"
     fi
     log "  ✓ assert_gt: ${actual} > ${threshold}"
@@ -363,7 +437,9 @@ nigiri_up() {
                 return 0
             fi
             log "Starting nigiri via docker compose..."
-            docker compose --project-directory "$NIGIRI_DIR" --file "$NIGIRI_DIR/docker-compose.yml" up -d $services
+            local -a service_args=()
+            read -ra service_args <<< "$services"
+            docker compose --project-directory "$NIGIRI_DIR" --file "$NIGIRI_DIR/docker-compose.yml" up -d "${service_args[@]}"
             ;;
         docker)
             log "Starting nigiri via raw docker..."
@@ -529,11 +605,11 @@ bdk_cli_build_source() {
     local wallet_repo="${BDK_WALLET_REPO:-$BDK_TOOLSET_DIR/../../bdk_wallet}"
     local cli_repo="${BDK_CLI_REPO:-$BDK_TOOLSET_DIR/../../bdk-cli}"
 
-    # Validate repos exist
-    if [[ ! -d "$wallet_repo/.git" ]]; then
+    # Validate repos exist (supports standard clones and git worktrees)
+    if ! _is_git_repo "$wallet_repo"; then
         fail "bdk_wallet repo not found at: ${wallet_repo}"
     fi
-    if [[ ! -d "$cli_repo/.git" ]]; then
+    if ! _is_git_repo "$cli_repo"; then
         fail "bdk-cli repo not found at: ${cli_repo}"
     fi
 

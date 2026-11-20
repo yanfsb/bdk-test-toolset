@@ -1,0 +1,7 @@
+# Local user overrides (copy from config.example)
+config.local
+
+# OS / editor artifacts
+.DS_Store
+*.swp
+*~

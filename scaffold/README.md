@@ -12,7 +12,7 @@ TODO: Describe what this PR changes and what the repro proves.
 - [Docker](https://www.docker.com/) running
 - [Nigiri](https://github.com/vulpemventures/nigiri) installed
 - Rust + Cargo (for building bdk-cli from source)
-- `jq`, `curl`, `bc`
+- `jq`, `curl`
 
 ## Dependencies
 

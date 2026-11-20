@@ -9,8 +9,8 @@ TOOLSET_DIR="$(dirname "$SCRIPT_DIR")"
 CLI="$TOOLSET_DIR/bdk-test"
 
 if ! command -v jq >/dev/null 2>&1; then
-    echo "SKIP: jq is required for CLI contract tests" >&2
-    exit 0
+    echo "FAIL: jq is required for CLI contract tests" >&2
+    exit 1
 fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bdk-test-cli.XXXXXX")"
@@ -67,9 +67,73 @@ pass "invalid output formats are rejected"
 
 LINT_JSON="$TMP_DIR/lint.json"
 "$CLI" --repro-dir "$REPRO_DIR" lint --format json > "$LINT_JSON"
-jq -e '.command == "lint" and .exit_code == 0 and .status == "passed"' "$LINT_JSON" >/dev/null \
+jq -e '.command == "lint" and .exit_code == 0 and .status == "passed" and .errors == 0 and .warnings == 0' "$LINT_JSON" >/dev/null \
     || fail "lint emits a passing JSON result"
 pass "lint emits JSON"
+
+# Lint separates warnings (exit 0) from syntax errors (exit 1)
+WARN_REPRO="$TMP_DIR/warn-repro"
+mkdir -p "$WARN_REPRO"
+cat > "$WARN_REPRO/repro.sh" <<'WARN_SCRIPT'
+#!/usr/bin/env bash
+echo "minimal standalone script"
+WARN_SCRIPT
+WARN_LINT_JSON="$TMP_DIR/warn-lint.json"
+"$CLI" --repro-dir "$WARN_REPRO" lint --format json > "$WARN_LINT_JSON"
+jq -e '.exit_code == 0 and .status == "passed" and .errors == 0 and .warnings >= 2' "$WARN_LINT_JSON" >/dev/null \
+    || fail "lint passes with warnings when syntax is valid"
+set +e
+"$CLI" --repro-dir "$WARN_REPRO" lint --strict >/dev/null 2>&1
+STRICT_RC=$?
+set -e
+[[ "$STRICT_RC" -eq 1 ]] || fail "lint --strict fails on warnings"
+
+BAD_REPRO="$TMP_DIR/bad-repro"
+mkdir -p "$BAD_REPRO"
+cat > "$BAD_REPRO/repro.sh" <<'BAD_SCRIPT'
+#!/usr/bin/env bash
+if then
+BAD_SCRIPT
+BAD_LINT_JSON="$TMP_DIR/bad-lint.json"
+set +e
+"$CLI" --repro-dir "$BAD_REPRO" lint --format json > "$BAD_LINT_JSON"
+BAD_RC=$?
+set -e
+[[ "$BAD_RC" -eq 1 ]] || fail "lint fails on syntax errors"
+jq -e '.exit_code == 1 and .status == "failed" and .errors >= 1' "$BAD_LINT_JSON" >/dev/null \
+    || fail "lint JSON reports syntax error count"
+pass "lint separates WARN from FAIL and supports --strict"
+
+# Doctor on an empty-like box (no docker, nigiri, bitcoind, bc; missing repos)
+EMPTY_BIN="$TMP_DIR/empty-bin"
+mkdir -p "$EMPTY_BIN"
+for tool in bash env awk sed grep head tr rm mkdir mktemp cat printf date dirname basename jq git cargo; do
+    if p="$(command -v "$tool" 2>/dev/null)"; then
+        ln -sf "$p" "$EMPTY_BIN/$tool"
+    fi
+done
+DOCTOR_JSON="$TMP_DIR/doctor.json"
+set +e
+PATH="$EMPTY_BIN" \
+    BDK_REPO="$TMP_DIR/missing-bdk" \
+    BDK_WALLET_REPO="$TMP_DIR/missing-wallet" \
+    BDK_CLI_REPO="$TMP_DIR/missing-cli" \
+    NIGIRI_DIR="$TMP_DIR/missing-nigiri" \
+    "$CLI" doctor --format json > "$DOCTOR_JSON"
+DOCTOR_RC=$?
+set -e
+[[ "$DOCTOR_RC" -eq 1 ]] || fail "doctor exits non-zero when no backend is available (got $DOCTOR_RC)"
+jq -e '
+    .schema_version == 1 and
+    .command == "doctor" and
+    .ready == false and
+    .backend.selected == "unavailable" and
+    .dependencies.docker == "missing" and
+    .dependencies.bc == "missing" and
+    .dependencies.bitcoind == "missing" and
+    .paths.bdk_wallet_repo.status == "missing"
+' "$DOCTOR_JSON" >/dev/null || fail "doctor JSON reports missing dependencies and repos"
+pass "doctor reports missing dependencies cleanly without crashing"
 
 cat > "$REPRO_DIR/repro.sh" <<'PASS_SCRIPT'
 #!/usr/bin/env bash

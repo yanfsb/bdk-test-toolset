@@ -109,10 +109,34 @@ test_assert_gt() {
         red "assert_gt failed on valid comparison"
     fi
 
+    if expect_pass assert_gt "0.00001200" "0.00000500"; then
+        green "assert_gt passes on float comparison"
+    else
+        red "assert_gt failed on float comparison"
+    fi
+
+    if expect_pass assert_gt "4294967295" "4294967293"; then
+        green "assert_gt passes on large u32 comparison"
+    else
+        red "assert_gt failed on large u32 comparison"
+    fi
+
+    if expect_pass assert_gt "-5" "-10"; then
+        green "assert_gt passes on negative integer comparison"
+    else
+        red "assert_gt failed on negative integer comparison"
+    fi
+
     if expect_fail assert_gt "10" "100"; then
         green "assert_gt fails when actual <= threshold"
     else
         red "assert_gt should have failed when actual <= threshold"
+    fi
+
+    if expect_fail assert_gt "0.00000500" "0.00000500"; then
+        green "assert_gt fails when float values are equal"
+    else
+        red "assert_gt should have failed when float values are equal"
     fi
 }
 
@@ -126,6 +150,33 @@ test_btc_to_sats() {
     else
         red "btc_to_sats 1.5 -> $sats (expected 150000000)"
     fi
+
+    sats="$(btc_to_sats 0.08)"
+    if [[ "$sats" == "8000000" ]]; then
+        green "btc_to_sats 0.08 -> 8000000 (no octal bug)"
+    else
+        red "btc_to_sats 0.08 -> $sats (expected 8000000)"
+    fi
+
+    sats="$(btc_to_sats 0.00000001)"
+    if [[ "$sats" == "1" ]]; then
+        green "btc_to_sats 0.00000001 -> 1"
+    else
+        red "btc_to_sats 0.00000001 -> $sats (expected 1)"
+    fi
+
+    sats="$(btc_to_sats .5)"
+    if [[ "$sats" == "50000000" ]]; then
+        green "btc_to_sats .5 -> 50000000"
+    else
+        red "btc_to_sats .5 -> $sats (expected 50000000)"
+    fi
+
+    if expect_fail btc_to_sats "not_a_number"; then
+        green "btc_to_sats rejects invalid input"
+    else
+        red "btc_to_sats should reject invalid input"
+    fi
 }
 
 test_sats_to_btc() {
@@ -138,6 +189,97 @@ test_sats_to_btc() {
     else
         red "sats_to_btc 150000000 -> $btc (expected 1.50000000)"
     fi
+
+    btc="$(sats_to_btc 1)"
+    if [[ "$btc" == "0.00000001" ]]; then
+        green "sats_to_btc 1 -> 0.00000001"
+    else
+        red "sats_to_btc 1 -> $btc (expected 0.00000001)"
+    fi
+
+    btc="$(sats_to_btc 0)"
+    if [[ "$btc" == "0.00000000" ]]; then
+        green "sats_to_btc 0 -> 0.00000000"
+    else
+        red "sats_to_btc 0 -> $btc (expected 0.00000000)"
+    fi
+}
+
+test_wait_for_without_bc() {
+    local no_bc_bin
+    no_bc_bin="$(mktemp -d "${TMPDIR:-/tmp}/bdk-no-bc.XXXXXX")"
+    local tool p
+    for tool in bash env awk sed grep head tr rm mkdir mktemp cat printf date sleep dirname basename touch; do
+        if p="$(command -v "$tool" 2>/dev/null)"; then
+            ln -sf "$p" "$no_bc_bin/$tool"
+        fi
+    done
+
+    local marker="$no_bc_bin/ready"
+    if ( PATH="$no_bc_bin"; source "$TOOLSET_DIR/lib.sh" 2>/dev/null; touch "$marker"; wait_for "test -f '$marker'" 1 0.1 ); then
+        green "wait_for succeeds without bc in PATH"
+    else
+        red "wait_for failed when bc is absent from PATH"
+    fi
+
+    if ( PATH="$no_bc_bin"; source "$TOOLSET_DIR/lib.sh" 2>/dev/null; wait_for "false" 0.2 0.1 ) 2>/dev/null; then
+        red "wait_for should time out and fail on false condition without bc"
+    else
+        green "wait_for times out cleanly without bc in PATH"
+    fi
+
+    rm -rf "$no_bc_bin"
+}
+
+test_is_git_repo_and_worktree() {
+    local tmp_git
+    tmp_git="$(mktemp -d "${TMPDIR:-/tmp}/bdk-wt-test.XXXXXX")"
+    local main_repo="$tmp_git/main-repo"
+    local wt_repo="$tmp_git/wt-repo"
+    local plain_dir="$tmp_git/plain-dir"
+    mkdir -p "$main_repo/subdir" "$plain_dir"
+
+    git -C "$main_repo" init -q
+    git -C "$main_repo" config user.email "test@example.com"
+    git -C "$main_repo" config user.name "Test"
+    git -C "$main_repo" config commit.gpgsign false
+    touch "$main_repo/README.md"
+    git -C "$main_repo" add README.md
+    git -C "$main_repo" commit -q -m "init"
+    git -C "$main_repo" worktree add -q --detach "$wt_repo" HEAD
+
+    if [[ -f "$wt_repo/.git" ]]; then
+        green "git worktree created with .git file"
+    else
+        red "expected $wt_repo/.git to be a regular file"
+    fi
+
+    if expect_pass _is_git_repo "$main_repo"; then
+        green "_is_git_repo accepts standard git clone"
+    else
+        red "_is_git_repo rejected standard git clone"
+    fi
+
+    if expect_pass _is_git_repo "$wt_repo"; then
+        green "_is_git_repo accepts git worktree"
+    else
+        red "_is_git_repo rejected git worktree"
+    fi
+
+    if expect_fail _is_git_repo "$plain_dir"; then
+        green "_is_git_repo rejects non-git directory"
+    else
+        red "_is_git_repo should reject non-git directory"
+    fi
+
+    if expect_fail _is_git_repo "$main_repo/subdir"; then
+        green "_is_git_repo rejects non-root subdirectory of git repo"
+    else
+        red "_is_git_repo should reject non-root subdirectory"
+    fi
+
+    git -C "$main_repo" worktree remove --force "$wt_repo" 2>/dev/null || true
+    rm -rf "$tmp_git"
 }
 
 test_require_command() {
@@ -196,6 +338,12 @@ test_config_loads() {
     else
         red "RPC_USER default is not set"
     fi
+
+    if ! grep -q 'www/btc/bdk-repos' "$TOOLSET_DIR/config"; then
+        green "config contains no hardcoded personal paths"
+    else
+        red "config still contains hardcoded personal paths"
+    fi
 }
 
 test_cargo_path_dependency_helper_available() {
@@ -236,6 +384,8 @@ test_assert_contains
 test_assert_gt
 test_btc_to_sats
 test_sats_to_btc
+test_wait_for_without_bc
+test_is_git_repo_and_worktree
 test_require_command
 test_state_overwrite
 test_config_loads

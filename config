@@ -1,16 +1,45 @@
-# bdk-test-toolset — global default paths
-# Override any of these via environment variable or per-repro in repro.sh.
+# shellcheck shell=bash disable=SC2034
+# bdk-test-toolset — portable default configuration
+# Override via environment variables, `config.local` (gitignored), or `repro.sh`.
+
+_CONFIG_TOOLSET_DIR="${BDK_TOOLSET_DIR:-}"
+if [[ -z "$_CONFIG_TOOLSET_DIR" && -n "${BASH_SOURCE[0]:-}" ]]; then
+    _CONFIG_TOOLSET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+
+# Load optional machine-local overrides (gitignored)
+if [[ -n "$_CONFIG_TOOLSET_DIR" && -f "$_CONFIG_TOOLSET_DIR/config.local" ]]; then
+    # shellcheck disable=SC1091
+    source "$_CONFIG_TOOLSET_DIR/config.local"
+fi
+
+_bdk_default_repo_path() {
+    local repo_name="$1"
+    local base="${_CONFIG_TOOLSET_DIR:-$PWD}"
+    local parent
+    parent="$(dirname "$base")"
+    local grandparent
+    grandparent="$(dirname "$parent")"
+
+    if [[ -d "$parent/$repo_name" ]]; then
+        printf "%s/%s" "$parent" "$repo_name"
+    elif [[ -d "$grandparent/$repo_name" ]]; then
+        printf "%s/%s" "$grandparent" "$repo_name"
+    else
+        printf "%s/%s" "$parent" "$repo_name"
+    fi
+}
 
 # Path to the bdk repository checkout (chain/core/backends workspace)
-BDK_REPO="${BDK_REPO:-$HOME/www/btc/bdk-repos/bdk}"
+BDK_REPO="${BDK_REPO:-$(_bdk_default_repo_path bdk)}"
 
-# Path to bdk_wallet checkout (your working repo)
-BDK_WALLET_REPO="${BDK_WALLET_REPO:-$HOME/www/btc/bdk-repos/bdk_wallet}"
+# Path to bdk_wallet checkout
+BDK_WALLET_REPO="${BDK_WALLET_REPO:-$(_bdk_default_repo_path bdk_wallet)}"
 
 # Path to bdk-cli checkout
-BDK_CLI_REPO="${BDK_CLI_REPO:-$HOME/www/btc/bdk-repos/bdk-cli}"
+BDK_CLI_REPO="${BDK_CLI_REPO:-$(_bdk_default_repo_path bdk-cli)}"
 
-# Nigiri installation directory (macOS default)
+# Nigiri installation directory (macOS default; OS-aware detection expanded in Block 3)
 NIGIRI_DIR="${NIGIRI_DIR:-$HOME/Library/Application Support/Nigiri}"
 
 # Bitcoin Core RPC credentials (Nigiri defaults)

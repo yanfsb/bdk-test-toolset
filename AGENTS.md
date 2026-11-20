@@ -85,7 +85,7 @@ This matters when testing with forks — set the env var or edit `repro.sh` at t
 
 - Self-tests don't need Docker or Nigiri — they only test the pure library functions
 - Self-tests use `export STATE_FILE="/tmp/..."` to avoid polluting real state
-- `assert_eq`, `assert_gt` use `bc` for numeric comparison — `bc` must be installed
+- `assert_eq` is string comparison; `assert_gt`, `wait_for`, `btc_to_sats`, and `sats_to_btc` use bash arithmetic / `awk` (no `bc` required)
 - The `nigiri_rpc` wrapper strips ANSI color codes with `sed` because nigiri CLI emits them even when piped
 - macOS `sed` requires `sed -i ''` (BSD sed) — the library handles this in `save_state`
 

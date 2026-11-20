@@ -76,17 +76,18 @@ Usage: bdk-test [global-options] <command> [args...]
 
 Global options:
   --repro-dir <path>  Run against an explicit repro directory
-  --format <format>   text (default) or json for inspect/lint
+  --format <format>   text (default) or json for inspect/lint/doctor
 
 Commands:
   new <number>        Scaffold a PR repro as bdk-pr<number>-repro
   new <number> --rust Scaffold with Rust crate template
   new <number> --target bdk|bdk_wallet
   inspect             Inspect config and repro metadata without side effects
+  doctor              Check local dependencies, backend availability, and repos
   run                 Run repro.sh in the selected repro directory
   run --step <N>      Run a specific numbered script (multi-step mode)
   run --report <path> Write a machine-readable run report
-  lint                Validate scripts (bash -n + structural checks)
+  lint [--strict]     Validate scripts (bash -n + structural checks)
   clean               Stop nigiri services
   clean --purge       Stop nigiri + remove .data/ and state.env
   status              Show current state (nigiri, wallet, state)
@@ -293,8 +294,10 @@ cmd_run() {
     local step_num=""
     local report_path=""
     local script=""
-    local started_epoch="$(date +%s)"
-    local started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local started_epoch
+    started_epoch="$(date +%s)"
+    local started_at
+    started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     local rc=0
 
     while [[ $# -gt 0 ]]; do
@@ -330,6 +333,77 @@ cmd_run() {
 }
 
 # ─────────────────────────────────────────────────────────
+# Shared diagnostics helpers
+# ─────────────────────────────────────────────────────────
+
+_cmd_presence() {
+    if command -v "$1" &>/dev/null; then
+        printf "present"
+    else
+        printf "missing"
+    fi
+}
+
+_dir_presence() {
+    if [[ -n "${1:-}" && -d "$1" ]]; then
+        printf "present"
+    else
+        printf "missing"
+    fi
+}
+
+_load_toolset_config() {
+    if [[ -f "$TOOLSET_DIR/config" ]]; then
+        # shellcheck source=config
+        source "$TOOLSET_DIR/config"
+    fi
+}
+
+_detect_backend_readonly() {
+    local requested="${BDK_TEST_BACKEND:-auto}"
+    local nigiri_dir="${NIGIRI_DIR:-}"
+
+    _DETECTED_BACKEND="unavailable"
+    _DETECTED_STRATEGY="unavailable"
+    _DETECTED_NIGIRI_STRATEGY="unavailable"
+
+    if command -v nigiri &>/dev/null; then
+        _DETECTED_NIGIRI_STRATEGY="cli"
+    elif command -v docker &>/dev/null && [[ -f "${nigiri_dir}/docker-compose.yml" ]]; then
+        _DETECTED_NIGIRI_STRATEGY="compose"
+    elif command -v docker &>/dev/null; then
+        _DETECTED_NIGIRI_STRATEGY="docker"
+    fi
+
+    case "$requested" in
+        bitcoind)
+            if command -v bitcoind &>/dev/null && command -v bitcoin-cli &>/dev/null; then
+                _DETECTED_BACKEND="bitcoind"
+                _DETECTED_STRATEGY="binary"
+            fi
+            ;;
+        nigiri)
+            if [[ "$_DETECTED_NIGIRI_STRATEGY" != "unavailable" ]]; then
+                _DETECTED_BACKEND="nigiri"
+                _DETECTED_STRATEGY="$_DETECTED_NIGIRI_STRATEGY"
+            fi
+            ;;
+        *)
+            if [[ "$_DETECTED_NIGIRI_STRATEGY" == "cli" || "$_DETECTED_NIGIRI_STRATEGY" == "compose" ]]; then
+                _DETECTED_BACKEND="nigiri"
+                _DETECTED_STRATEGY="$_DETECTED_NIGIRI_STRATEGY"
+            elif command -v bitcoind &>/dev/null && command -v bitcoin-cli &>/dev/null; then
+                _DETECTED_BACKEND="bitcoind"
+                _DETECTED_STRATEGY="binary"
+            elif [[ "$_DETECTED_NIGIRI_STRATEGY" == "docker" ]]; then
+                _DETECTED_BACKEND="nigiri"
+                _DETECTED_STRATEGY="docker"
+            fi
+            ;;
+    esac
+}
+
+# ─────────────────────────────────────────────────────────
 # inspect
 # ─────────────────────────────────────────────────────────
 
@@ -343,6 +417,7 @@ cmd_inspect() {
     local wallet_name=""
     local toolset_version="dev"
     local nigiri_strategy="unavailable"
+    local nigiri_dir=""
     local bdk_repo=""
     local wallet_repo=""
     local cli_repo=""
@@ -357,21 +432,15 @@ cmd_inspect() {
         return 1
     fi
 
-    if [[ -f "$TOOLSET_DIR/config" ]]; then
-        # shellcheck disable=SC1091
-        source "$TOOLSET_DIR/config"
-    fi
+    _load_toolset_config
 
     if command -v git &>/dev/null; then
         toolset_version="$(git -C "$TOOLSET_DIR" describe --tags --always 2>/dev/null || echo dev)"
     fi
-    if command -v nigiri &>/dev/null; then
-        nigiri_strategy="cli"
-    elif command -v docker &>/dev/null && [[ -f "${NIGIRI_DIR:-}/docker-compose.yml" ]]; then
-        nigiri_strategy="compose"
-    elif command -v docker &>/dev/null; then
-        nigiri_strategy="docker"
-    fi
+
+    _detect_backend_readonly
+    nigiri_strategy="$_DETECTED_NIGIRI_STRATEGY"
+    nigiri_dir="${NIGIRI_DIR:-}"
 
     if [[ -f "$manifest" ]]; then
         manifest_present=true
@@ -384,17 +453,29 @@ cmd_inspect() {
         warnings="missing bdk-test.json"
     fi
 
-    bdk_repo="${BDK_REPO:-$HOME/www/btc/bdk-repos/bdk}"
-    wallet_repo="${BDK_WALLET_REPO:-$HOME/www/btc/bdk-repos/bdk_wallet}"
-    cli_repo="${BDK_CLI_REPO:-$HOME/www/btc/bdk-repos/bdk-cli}"
+    bdk_repo="${BDK_REPO:-}"
+    wallet_repo="${BDK_WALLET_REPO:-}"
+    cli_repo="${BDK_CLI_REPO:-}"
     [[ -d "$bdk_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_REPO"
     [[ -d "$wallet_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_WALLET_REPO"
     [[ -d "$cli_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_CLI_REPO"
+    [[ -n "$nigiri_dir" && -d "$nigiri_dir" ]] || warnings="${warnings:+$warnings; }missing NIGIRI_DIR"
     [[ -f "$directory/repro.sh" ]] && has_repro=true
     compgen -G "$directory/[0-9][0-9]-*.sh" >/dev/null 2>&1 && has_step_scripts=true
     if [[ "$has_repro" != true && "$has_step_scripts" != true ]]; then
         warnings="${warnings:+$warnings; }missing repro.sh or numbered scripts"
     fi
+
+    local dep_jq dep_curl dep_git dep_cargo dep_docker dep_nigiri dep_bitcoind dep_bitcoin_cli dep_bc
+    dep_jq="$(_cmd_presence jq)"
+    dep_curl="$(_cmd_presence curl)"
+    dep_git="$(_cmd_presence git)"
+    dep_cargo="$(_cmd_presence cargo)"
+    dep_docker="$(_cmd_presence docker)"
+    dep_nigiri="$(_cmd_presence nigiri)"
+    dep_bitcoind="$(_cmd_presence bitcoind)"
+    dep_bitcoin_cli="$(_cmd_presence bitcoin-cli)"
+    dep_bc="$(_cmd_presence bc)"
 
     if [[ "$OUTPUT_FORMAT" == "json" ]]; then
         require_json_tool || return 1
@@ -406,9 +487,21 @@ cmd_inspect() {
             --arg pr_url "$pr_url" \
             --arg wallet_name "$wallet_name" \
             --arg nigiri_strategy "$nigiri_strategy" \
+            --arg nigiri_dir "$nigiri_dir" \
+            --arg backend "$_DETECTED_BACKEND" \
+            --arg backend_strategy "$_DETECTED_STRATEGY" \
             --arg bdk_repo "$bdk_repo" \
             --arg wallet_repo "$wallet_repo" \
             --arg cli_repo "$cli_repo" \
+            --arg dep_jq "$dep_jq" \
+            --arg dep_curl "$dep_curl" \
+            --arg dep_git "$dep_git" \
+            --arg dep_cargo "$dep_cargo" \
+            --arg dep_docker "$dep_docker" \
+            --arg dep_nigiri "$dep_nigiri" \
+            --arg dep_bitcoind "$dep_bitcoind" \
+            --arg dep_bitcoin_cli "$dep_bitcoin_cli" \
+            --arg dep_bc "$dep_bc" \
             --arg warnings "$warnings" \
             --argjson manifest_present "$manifest_present" \
             '{schema_version: 1, command: "inspect", repro_dir: $repro_dir,
@@ -416,11 +509,23 @@ cmd_inspect() {
               manifest: {present: $manifest_present, repository: $repository,
                 pr_number: $pr_number, pr_url: $pr_url, wallet_name: $wallet_name},
               config: {bdk_repo: $bdk_repo, bdk_wallet_repo: $wallet_repo,
-                bdk_cli_repo: $cli_repo, nigiri_strategy: $nigiri_strategy},
+                bdk_cli_repo: $cli_repo, nigiri_dir: $nigiri_dir,
+                nigiri_strategy: $nigiri_strategy, backend: $backend,
+                backend_strategy: $backend_strategy},
+              dependencies: {jq: $dep_jq, curl: $dep_curl, git: $dep_git,
+                cargo: $dep_cargo, docker: $dep_docker, nigiri: $dep_nigiri,
+                bitcoind: $dep_bitcoind, bitcoin_cli: $dep_bitcoin_cli, bc: $dep_bc},
               artifacts: {repro_script: ("\($repro_dir)/repro.sh"),
                 review_notes: ("\($repro_dir)/notes"), manifest: ("\($repro_dir)/bdk-test.json")},
               warnings: (if $warnings == "" then [] else ($warnings | split("; ")) end)}'
         return 0
+    fi
+
+    local repro_script_status="missing"
+    if [[ "$has_repro" == true ]]; then
+        repro_script_status="present"
+    elif [[ "$has_step_scripts" == true ]]; then
+        repro_script_status="numbered-scripts"
     fi
 
     cat <<EOF
@@ -435,10 +540,200 @@ bdk-test inspect
   BDK repo:        $bdk_repo
   bdk_wallet repo: $wallet_repo
   bdk-cli repo:    $cli_repo
+  Nigiri dir:      $nigiri_dir
   Nigiri strategy: $nigiri_strategy
-  repro.sh:        $([[ "$has_repro" == true ]] && echo present || ([[ "$has_step_scripts" == true ]] && echo numbered-scripts || echo missing))
+  Backend:         $_DETECTED_BACKEND ($_DETECTED_STRATEGY)
+  Dependencies:    jq=$dep_jq curl=$dep_curl git=$dep_git cargo=$dep_cargo docker=$dep_docker nigiri=$dep_nigiri bitcoind=$dep_bitcoind
+  repro.sh:        $repro_script_status
   warnings:        ${warnings:-none}
 EOF
+}
+
+# ─────────────────────────────────────────────────────────
+# doctor
+# ─────────────────────────────────────────────────────────
+
+cmd_doctor() {
+    local toolset_version="dev"
+    local configured_backend="${BDK_TEST_BACKEND:-auto}"
+    local ready=true
+    local -a issues=()
+    local -a warnings=()
+
+    _load_toolset_config
+
+    if command -v git &>/dev/null; then
+        toolset_version="$(git -C "$TOOLSET_DIR" describe --tags --always 2>/dev/null || echo dev)"
+    fi
+
+    _detect_backend_readonly
+
+    local dep_bash dep_awk dep_jq dep_curl dep_git dep_cargo
+    local dep_docker dep_nigiri dep_bitcoind dep_bitcoin_cli dep_bdk_cli dep_shellcheck dep_bc
+    dep_bash="$(_cmd_presence bash)"
+    dep_awk="$(_cmd_presence awk)"
+    dep_jq="$(_cmd_presence jq)"
+    dep_curl="$(_cmd_presence curl)"
+    dep_git="$(_cmd_presence git)"
+    dep_cargo="$(_cmd_presence cargo)"
+    dep_docker="$(_cmd_presence docker)"
+    dep_nigiri="$(_cmd_presence nigiri)"
+    dep_bitcoind="$(_cmd_presence bitcoind)"
+    dep_bitcoin_cli="$(_cmd_presence bitcoin-cli)"
+    dep_bdk_cli="$(_cmd_presence bdk-cli)"
+    dep_shellcheck="$(_cmd_presence shellcheck)"
+    dep_bc="$(_cmd_presence bc)"
+
+    local bdk_repo="${BDK_REPO:-}"
+    local wallet_repo="${BDK_WALLET_REPO:-}"
+    local cli_repo="${BDK_CLI_REPO:-}"
+    local nigiri_dir="${NIGIRI_DIR:-}"
+
+    local bdk_repo_status wallet_repo_status cli_repo_status nigiri_dir_status
+    bdk_repo_status="$(_dir_presence "$bdk_repo")"
+    wallet_repo_status="$(_dir_presence "$wallet_repo")"
+    cli_repo_status="$(_dir_presence "$cli_repo")"
+    nigiri_dir_status="$(_dir_presence "$nigiri_dir")"
+
+    # Required core commands
+    [[ "$dep_bash" == "present" ]]  || issues+=("missing required command: bash")
+    [[ "$dep_awk" == "present" ]]   || issues+=("missing required command: awk")
+    [[ "$dep_jq" == "present" ]]    || issues+=("missing required command: jq")
+    [[ "$dep_git" == "present" ]]   || issues+=("missing required command: git")
+    [[ "$dep_cargo" == "present" ]] || issues+=("missing required command: cargo")
+
+    # Regtest backend readiness
+    if [[ "$_DETECTED_BACKEND" == "unavailable" ]]; then
+        issues+=("no regtest backend available (install bitcoind+bitcoin-cli, nigiri, or docker)")
+    fi
+
+    # Non-blocking warnings
+    [[ "$dep_curl" == "present" ]] || warnings+=("missing curl (needed for Nigiri faucet or downloads)")
+    [[ "$bdk_repo_status" == "present" ]] || warnings+=("missing BDK_REPO ($bdk_repo)")
+    [[ "$wallet_repo_status" == "present" ]] || warnings+=("missing BDK_WALLET_REPO ($wallet_repo)")
+    [[ "$cli_repo_status" == "present" ]] || warnings+=("missing BDK_CLI_REPO ($cli_repo)")
+    if [[ "$_DETECTED_BACKEND" == "nigiri" && "$nigiri_dir_status" != "present" ]]; then
+        warnings+=("missing NIGIRI_DIR ($nigiri_dir)")
+    fi
+
+    if [[ ${#issues[@]} -gt 0 ]]; then
+        ready=false
+    fi
+
+    if [[ "$OUTPUT_FORMAT" == "json" ]]; then
+        require_json_tool || return 1
+        local issues_json="[]"
+        local warnings_json="[]"
+        if [[ ${#issues[@]} -gt 0 ]]; then
+            issues_json="$(printf '%s\n' "${issues[@]}" | jq -R . | jq -s .)"
+        fi
+        if [[ ${#warnings[@]} -gt 0 ]]; then
+            warnings_json="$(printf '%s\n' "${warnings[@]}" | jq -R . | jq -s .)"
+        fi
+
+        jq -n \
+            --arg toolset_version "$toolset_version" \
+            --arg configured_backend "$configured_backend" \
+            --arg selected_backend "$_DETECTED_BACKEND" \
+            --arg backend_strategy "$_DETECTED_STRATEGY" \
+            --arg dep_bash "$dep_bash" \
+            --arg dep_awk "$dep_awk" \
+            --arg dep_jq "$dep_jq" \
+            --arg dep_curl "$dep_curl" \
+            --arg dep_git "$dep_git" \
+            --arg dep_cargo "$dep_cargo" \
+            --arg dep_docker "$dep_docker" \
+            --arg dep_nigiri "$dep_nigiri" \
+            --arg dep_bitcoind "$dep_bitcoind" \
+            --arg dep_bitcoin_cli "$dep_bitcoin_cli" \
+            --arg dep_bdk_cli "$dep_bdk_cli" \
+            --arg dep_shellcheck "$dep_shellcheck" \
+            --arg dep_bc "$dep_bc" \
+            --arg bdk_repo "$bdk_repo" \
+            --arg bdk_repo_status "$bdk_repo_status" \
+            --arg wallet_repo "$wallet_repo" \
+            --arg wallet_repo_status "$wallet_repo_status" \
+            --arg cli_repo "$cli_repo" \
+            --arg cli_repo_status "$cli_repo_status" \
+            --arg nigiri_dir "$nigiri_dir" \
+            --arg nigiri_dir_status "$nigiri_dir_status" \
+            --argjson ready "$ready" \
+            --argjson issues "$issues_json" \
+            --argjson warnings "$warnings_json" \
+            '{schema_version: 1, command: "doctor", ready: $ready,
+              toolset_version: $toolset_version,
+              backend: {configured: $configured_backend, selected: $selected_backend, strategy: $backend_strategy},
+              dependencies: {
+                bash: $dep_bash, awk: $dep_awk, jq: $dep_jq, curl: $dep_curl,
+                git: $dep_git, cargo: $dep_cargo, docker: $dep_docker,
+                nigiri: $dep_nigiri, bitcoind: $dep_bitcoind,
+                bitcoin_cli: $dep_bitcoin_cli, bdk_cli: $dep_bdk_cli,
+                shellcheck: $dep_shellcheck, bc: $dep_bc
+              },
+              paths: {
+                bdk_repo: {path: $bdk_repo, status: $bdk_repo_status},
+                bdk_wallet_repo: {path: $wallet_repo, status: $wallet_repo_status},
+                bdk_cli_repo: {path: $cli_repo, status: $cli_repo_status},
+                nigiri_dir: {path: $nigiri_dir, status: $nigiri_dir_status}
+              },
+              issues: $issues,
+              warnings: $warnings}'
+        if [[ "$ready" == true ]]; then
+            return 0
+        else
+            return 1
+        fi
+    fi
+
+    cat <<EOF
+bdk-test doctor
+  toolset version: $toolset_version
+  ready:           $ready
+  backend:         $_DETECTED_BACKEND (strategy=$_DETECTED_STRATEGY, configured=$configured_backend)
+
+Dependencies:
+  bash:            $dep_bash
+  awk:             $dep_awk
+  jq:              $dep_jq
+  curl:            $dep_curl
+  git:             $dep_git
+  cargo:           $dep_cargo
+  docker:          $dep_docker
+  nigiri:          $dep_nigiri
+  bitcoind:        $dep_bitcoind
+  bitcoin-cli:     $dep_bitcoin_cli
+  bdk-cli:         $dep_bdk_cli
+  shellcheck:      $dep_shellcheck (optional)
+  bc:              $dep_bc (optional)
+
+Paths:
+  BDK_REPO:        $bdk_repo_status ($bdk_repo)
+  BDK_WALLET_REPO: $wallet_repo_status ($wallet_repo)
+  BDK_CLI_REPO:    $cli_repo_status ($cli_repo)
+  NIGIRI_DIR:      $nigiri_dir_status ($nigiri_dir)
+EOF
+
+    if [[ ${#issues[@]} -gt 0 ]]; then
+        echo ""
+        echo "Issues:"
+        for item in "${issues[@]}"; do
+            echo "  - $item"
+        done
+    fi
+
+    if [[ ${#warnings[@]} -gt 0 ]]; then
+        echo ""
+        echo "Warnings:"
+        for item in "${warnings[@]}"; do
+            echo "  - $item"
+        done
+    fi
+
+    if [[ "$ready" == true ]]; then
+        return 0
+    else
+        return 1
+    fi
 }
 
 # ─────────────────────────────────────────────────────────
@@ -446,22 +741,43 @@ EOF
 # ─────────────────────────────────────────────────────────
 
 cmd_lint() {
+    local strict=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --strict) strict=true; shift ;;
+            *) shift ;;
+        esac
+    done
+
     if [[ "$OUTPUT_FORMAT" == "json" ]]; then
         local output
         local rc
+        local -a lint_args=()
+        [[ "$strict" == true ]] && lint_args+=(--strict)
         set +e
-        output="$(OUTPUT_FORMAT=text cmd_lint 2>&1)"
+        output="$(OUTPUT_FORMAT=text cmd_lint "${lint_args[@]}" 2>&1)"
         rc=$?
         set -e
+        local errors_count warnings_count
+        errors_count="$(grep -c '^  FAIL:' <<<"$output" || true)"
+        warnings_count="$(grep -c '^  WARN:' <<<"$output" || true)"
         require_json_tool || return 1
-        jq -n --arg output "$output" --argjson exit_code "$rc" \
-            '{schema_version: 1, command: "lint", status: (if $exit_code == 0 then "passed" else "failed" end), exit_code: $exit_code, output: $output}'
+        jq -n \
+            --arg output "$output" \
+            --argjson exit_code "$rc" \
+            --argjson errors "$errors_count" \
+            --argjson warnings "$warnings_count" \
+            '{schema_version: 1, command: "lint",
+              status: (if $exit_code == 0 then "passed" else "failed" end),
+              exit_code: $exit_code, errors: $errors, warnings: $warnings,
+              output: $output}'
         return "$rc"
     fi
 
     echo "Linting..."
 
     local errors=0
+    local warnings=0
 
     # bash -n on all .sh files
     for f in *.sh; do
@@ -477,15 +793,15 @@ cmd_lint() {
         fi
     done
 
-    # Check for repro.sh structure
+    # Check for repro.sh structure (warnings, not hard errors unless --strict)
     if [[ -f "repro.sh" ]]; then
         if ! grep -q "source.*lib\.sh" "repro.sh"; then
             echo "  WARN: repro.sh does not appear to source lib.sh"
-            errors=$((errors + 1))
+            warnings=$((warnings + 1))
         fi
         if ! grep -q "run_test" "repro.sh"; then
             echo "  WARN: repro.sh does not define run_test()"
-            errors=$((errors + 1))
+            warnings=$((warnings + 1))
         fi
     fi
 
@@ -496,15 +812,20 @@ cmd_lint() {
         fi
         if grep -q "nigiri push" "$f" 2>/dev/null; then
             echo "  WARN: ${f} contains 'nigiri push' — this mines blocks and may invalidate mempool tests"
-            errors=$((errors + 1))
+            warnings=$((warnings + 1))
         fi
     done
 
-    if [[ $errors -eq 0 ]]; then
-        echo "Lint passed with no errors."
+    if [[ $errors -gt 0 ]]; then
+        echo "Lint failed: ${errors} error(s), ${warnings} warning(s)."
+        return 1
+    elif [[ "$strict" == true && $warnings -gt 0 ]]; then
+        echo "Lint failed (--strict): ${errors} error(s), ${warnings} warning(s)."
+        return 1
+    elif [[ $warnings -gt 0 ]]; then
+        echo "Lint passed with ${warnings} warning(s)."
     else
-        echo "Lint found ${errors} issue(s)."
-        exit 1
+        echo "Lint passed with no errors."
     fi
 }
 
@@ -518,6 +839,7 @@ cmd_clean() {
         purge="--purge"
     fi
 
+    # shellcheck source=lib.sh
     source "$TOOLSET_DIR/lib.sh"
     nigiri_down "$purge"
 
@@ -538,6 +860,7 @@ cmd_clean() {
 # ─────────────────────────────────────────────────────────
 
 cmd_status() {
+    # shellcheck source=lib.sh
     source "$TOOLSET_DIR/lib.sh"
 
     echo "════════════════════════════════════════"
@@ -591,7 +914,7 @@ cmd_status() {
     if [[ -n "$(load_state 'DESCRIPTOR')" ]]; then
         echo -e "  Status:  ${_COLOR_GREEN}initialized${_COLOR_RESET}"
         info "Name:    ${WALLET_NAME:-?}"
-        if [[ -n "$BDK_BIN" ]] && [[ -x "$BDK_BIN" || $(command -v "$BDK_BIN" 2>/dev/null) ]]; then
+        if [[ -n "${BDK_BIN:-}" ]] && { [[ -x "$BDK_BIN" ]] || command -v "$BDK_BIN" &>/dev/null; }; then
             local balance
             balance="$(bdk_cli wallet --wallet "${WALLET_NAME:-?}" balance 2>/dev/null || echo '{}')"
             local conf
@@ -646,7 +969,7 @@ main() {
         echo "Error: format must be text or json" >&2
         return 1
     fi
-    if [[ -n "$REPRO_DIR" && "$cmd" != "new" && "$cmd" != "version" && "$cmd" != "help" && "$cmd" != "--help" && "$cmd" != "-h" ]]; then
+    if [[ -n "$REPRO_DIR" && "$cmd" != "new" && "$cmd" != "doctor" && "$cmd" != "version" && "$cmd" != "help" && "$cmd" != "--help" && "$cmd" != "-h" ]]; then
         if [[ ! -d "$REPRO_DIR" ]]; then
             echo "Error: repro directory does not exist: $REPRO_DIR" >&2
             return 1
@@ -663,13 +986,16 @@ main() {
             cmd_run "$@"
             ;;
         lint)
-            cmd_lint
+            cmd_lint "$@"
             ;;
         clean)
             cmd_clean "$@"
             ;;
         status)
             cmd_status
+            ;;
+        doctor)
+            cmd_doctor "$@"
             ;;
         version|--version|-v)
             cmd_version
