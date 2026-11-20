@@ -267,6 +267,8 @@ cargo_path_dependency_prepare() {
         dependency_commit="$(git -C "$checkout_path" rev-parse HEAD)"
     fi
 
+    # Literal single quotes are intentional TOML syntax for cargo --config.
+    # shellcheck disable=SC2089
     local patch_config="patch.crates-io.${package_name}.path='$checkout_path'"
 
     step "Resolve local ${package_name} checkout"
@@ -309,6 +311,7 @@ cargo_path_dependency_prepare() {
     export CARGO_PATH_DEPENDENCY_MANIFEST
     export CARGO_PATH_DEPENDENCY_VERSION
     export CARGO_PATH_DEPENDENCY_COMMIT
+    # shellcheck disable=SC2090
     export CARGO_PATH_DEPENDENCY_PATCH_CONFIG
 
     info "Testing ${package_name} v${dependency_version}"
@@ -353,7 +356,10 @@ load_state() {
 
 require_state() {
     local key="$1"
-    local msg="${2:-Required state variable '$key' is not set. Run the previous step first.}"
+    local msg="${2:-}"
+    if [[ -z "$msg" ]]; then
+        msg="$(printf "Required state variable '%s' is not set. Run the previous step first." "$key")"
+    fi
     local val
     val="$(load_state "$key")"
     if [[ -z "$val" ]]; then
@@ -580,6 +586,7 @@ bdk_cli_ensure() {
     fi
 
     case "$mode" in
+        # shellcheck disable=SC2119
         source) bdk_cli_build_source ;;
         release) bdk_cli_install_release "${BDK_CLI_VERSION:-}" ;;
         binary)
@@ -593,6 +600,7 @@ bdk_cli_ensure() {
     esac
 }
 
+# shellcheck disable=SC2120
 bdk_cli_build_source() {
     local patch_file=""
     while [[ $# -gt 0 ]]; do
@@ -718,7 +726,7 @@ bdk_wallet_init() {
 
     # Configure wallet
     log "Configuring wallet..."
-    rm -rf "$BDK_DATADIR/$wallet_name"
+    rm -rf "${BDK_DATADIR:?}/${wallet_name:?}"
     bdk_cli wallet --wallet "$wallet_name" config \
         --descriptor "$desc" \
         --change_descriptor "$change_desc" \
