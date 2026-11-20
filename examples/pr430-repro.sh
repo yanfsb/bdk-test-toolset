@@ -11,11 +11,23 @@
 # Prerequisites:
 #   - bdk_wallet checked out on the PR branch (review/pr430-on-master)
 #   - bdk-cli checked out on a review branch
-#   - Nigiri with Bitcoin Core 30+ (fullrbf: true)
+#   - bitcoind (BDK_TEST_BACKEND=bitcoind) or Nigiri with Bitcoin Core 28+ (fullrbf: true)
 
 set -euo pipefail
 
-TOOLSET="${BDK_TOOLSET_DIR:-$(cd "$(dirname "$0")/../bdk-test-toolset" && pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [[ -n "${BDK_TOOLSET_DIR:-}" && -f "${BDK_TOOLSET_DIR}/lib.sh" ]]; then
+    TOOLSET="$BDK_TOOLSET_DIR"
+elif [[ -f "${SCRIPT_DIR}/../lib.sh" ]]; then
+    TOOLSET="$(cd "${SCRIPT_DIR}/.." && pwd)"
+elif [[ -f "${SCRIPT_DIR}/../bdk-test-toolset/lib.sh" ]]; then
+    TOOLSET="$(cd "${SCRIPT_DIR}/../bdk-test-toolset" && pwd)"
+elif [[ -f "${SCRIPT_DIR}/../../bdk-test-toolset/lib.sh" ]]; then
+    TOOLSET="$(cd "${SCRIPT_DIR}/../../bdk-test-toolset" && pwd)"
+else
+    echo "Error: could not locate bdk-test-toolset/lib.sh. Set BDK_TOOLSET_DIR." >&2
+    exit 1
+fi
 source "$TOOLSET/lib.sh"
 
 WALLET_NAME="pr430"
@@ -26,7 +38,7 @@ REPLACEMENT_FEE_RATE="${REPLACEMENT_FEE_RATE:-5}"
 
 run_test() {
     step "Setup infrastructure"
-    require_command jq curl docker
+    require_command jq
     nigiri_up
 
     # Assert full-RBF is enabled (required for this test)

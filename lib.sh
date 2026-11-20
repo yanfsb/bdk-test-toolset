@@ -1273,8 +1273,14 @@ bdk_wallet_init() {
 
     # Derive descriptors (BIP84: wpkh, regtest path m/84h/1h/0h/{0,1})
     log "Deriving descriptors..."
-    local ext_prv
-    ext_prv="$(bdk_cli key derive --xprv "$xprv" --path "m/84h/1h/0h" 2>/dev/null | jq -r '.xprv')"
+    local derive_output ext_prv
+    derive_output="$(bdk_cli key derive --xprv "$xprv" --derivation_path "m/84h/1h/0h" 2>/dev/null || true)"
+    ext_prv="$(printf "%s" "$derive_output" | jq -r '.xprv // empty')"
+    if [[ -z "$ext_prv" ]]; then
+        fail "Failed to derive account key. Output: $(_redact_descriptor "$derive_output")"
+    fi
+    # bdk-cli 4.x returns keys with a trailing '/*'; strip it before appending /{0,1}/*
+    ext_prv="${ext_prv%/\*}"
     local desc
     desc="wpkh(${ext_prv}/0/*)"
     local change_desc

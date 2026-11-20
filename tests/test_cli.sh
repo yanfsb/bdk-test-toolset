@@ -216,13 +216,15 @@ jq -e '
     .dependencies.docker == "missing" and
     .dependencies.bc == "missing" and
     .dependencies.bitcoind == "missing" and
-    .paths.bdk_wallet_repo.status == "missing"
-' "$DOCTOR_JSON" >/dev/null || fail "doctor JSON reports missing dependencies and repos"
+    .paths.bdk_wallet_repo.status == "missing" and
+    (.issues | map(contains("bitcoind_download")) | any)
+' "$DOCTOR_JSON" >/dev/null || fail "doctor JSON reports missing dependencies, repos, and bitcoind_download hint"
 pass "doctor reports missing dependencies cleanly without crashing"
 
 # Status exits 0 without Docker/Nigiri (reports unavailable or bitcoind without crash)
 STATUS_OUT="$(PATH="$EMPTY_BIN" BDK_TEST_CACHE_DIR="$TMP_DIR/empty-cache" NO_COLOR=1 "$CLI" status)"
 grep -q 'Backend:  unavailable' <<<"$STATUS_OUT" || fail "status exits 0 and reports unavailable without Docker/bitcoind"
+grep -q 'bitcoind_download' <<<"$STATUS_OUT" || fail "status mentions bitcoind_download when backend is unavailable"
 pass "status exits 0 cleanly without Docker/Nigiri"
 
 # Unknown flags must fail (never silently ignored)
@@ -290,7 +292,15 @@ set -e
 [[ "$(git -C "$BASE_REPO" rev-parse --abbrev-ref HEAD)" == "$BASE_BRANCH" ]] || fail "base repo branch changed"
 [[ "$(git -C "$BASE_REPO" rev-parse HEAD)" == "$BASE_SHA" ]] || fail "base repo SHA changed"
 [[ -z "$(git -C "$BASE_REPO" status --porcelain)" ]] || fail "base repo became dirty"
-pass "opt-in checkout creates PR worktree non-destructively and idempotently"
+
+# Checkout also works when base repo has uncommitted local changes and leaves them intact
+echo "local wip" >> "$BASE_REPO/file.txt"
+WORKTREE_PATH2="$TMP_DIR/wt-pr42-from-dirty-base"
+BDK_WALLET_REPO="$BASE_REPO" "$CLI" checkout --repo bdk_wallet --pr 42 --worktree "$WORKTREE_PATH2" >/dev/null
+[[ "$(git -C "$WORKTREE_PATH2" rev-parse HEAD)" == "$PR_SHA" ]] || fail "checkout from dirty base created worktree at expected SHA"
+grep -q 'local wip' "$BASE_REPO/file.txt" || fail "checkout must preserve uncommitted changes in base repo"
+git -C "$BASE_REPO" checkout -- file.txt
+pass "opt-in checkout creates PR worktree non-destructively and idempotently (even from dirty base)"
 
 cat > "$REPRO_DIR/repro.sh" <<'PASS_SCRIPT'
 #!/usr/bin/env bash

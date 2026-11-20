@@ -596,12 +596,8 @@ cmd_checkout() {
         return 1
     fi
 
-    if [[ -n "$(git -C "$base_repo" status --porcelain 2>/dev/null || true)" ]]; then
-        echo "Error: base repository has uncommitted changes: ${base_repo} (refusing checkout)" >&2
-        return 1
-    fi
-
-    # Fetch PR head into FETCH_HEAD only (does not modify base branch or working tree)
+    # Fetch PR head into FETCH_HEAD only (does not modify base branch or working tree,
+    # so uncommitted local changes in base_repo remain completely untouched)
     git -C "$base_repo" fetch "$remote" "pull/${pr_num}/head" >&2 || {
         echo "Error: failed to fetch pull/${pr_num}/head from ${remote} in ${base_repo}" >&2
         return 1
@@ -759,17 +755,34 @@ _load_toolset_config() {
     fi
 }
 
-_bitcoind_available_readonly() {
+_bitcoind_bin_status() {
+    local name="$1"
+    local override_var="$2"
     local cache_bin="${BDK_TEST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bdk-test-toolset}/bitcoin/bin"
-    local has_d=false
-    local has_cli=false
-    if [[ -n "${BITCOIND_BIN:-}" && -x "$BITCOIND_BIN" ]] || command -v bitcoind &>/dev/null || [[ -x "$cache_bin/bitcoind" ]]; then
-        has_d=true
+    if [[ -n "${override_var}" && -x "${override_var}" ]]; then
+        printf "present"
+    elif command -v "$name" &>/dev/null; then
+        printf "present"
+    elif [[ -x "${cache_bin}/${name}" ]]; then
+        printf "cached"
+    else
+        printf "missing"
     fi
-    if [[ -n "${BITCOIN_CLI_BIN:-}" && -x "$BITCOIN_CLI_BIN" ]] || command -v bitcoin-cli &>/dev/null || [[ -x "$cache_bin/bitcoin-cli" ]]; then
-        has_cli=true
+}
+
+_bitcoind_available_readonly() {
+    local d_status cli_status
+    d_status="$(_bitcoind_bin_status bitcoind "${BITCOIND_BIN:-}")"
+    cli_status="$(_bitcoind_bin_status bitcoin-cli "${BITCOIN_CLI_BIN:-}")"
+    if [[ "$d_status" == "missing" || "$cli_status" == "missing" ]]; then
+        return 1
     fi
-    [[ "$has_d" == true && "$has_cli" == true ]]
+    if [[ "$d_status" == "cached" || "$cli_status" == "cached" ]]; then
+        _BITCOIND_DETECTED_STRATEGY="cached"
+    else
+        _BITCOIND_DETECTED_STRATEGY="binary"
+    fi
+    return 0
 }
 
 _detect_backend_readonly() {
@@ -779,6 +792,7 @@ _detect_backend_readonly() {
     _DETECTED_BACKEND="unavailable"
     _DETECTED_STRATEGY="unavailable"
     _DETECTED_NIGIRI_STRATEGY="unavailable"
+    _BITCOIND_DETECTED_STRATEGY="binary"
 
     if command -v nigiri &>/dev/null; then
         _DETECTED_NIGIRI_STRATEGY="cli"
@@ -792,7 +806,7 @@ _detect_backend_readonly() {
         bitcoind)
             if _bitcoind_available_readonly; then
                 _DETECTED_BACKEND="bitcoind"
-                _DETECTED_STRATEGY="binary"
+                _DETECTED_STRATEGY="$_BITCOIND_DETECTED_STRATEGY"
             fi
             ;;
         nigiri)
@@ -807,7 +821,7 @@ _detect_backend_readonly() {
                 _DETECTED_STRATEGY="$_DETECTED_NIGIRI_STRATEGY"
             elif _bitcoind_available_readonly; then
                 _DETECTED_BACKEND="bitcoind"
-                _DETECTED_STRATEGY="binary"
+                _DETECTED_STRATEGY="$_BITCOIND_DETECTED_STRATEGY"
             elif [[ "$_DETECTED_NIGIRI_STRATEGY" == "docker" ]]; then
                 _DETECTED_BACKEND="nigiri"
                 _DETECTED_STRATEGY="docker"
@@ -897,8 +911,8 @@ cmd_inspect() {
     dep_cargo="$(_cmd_presence cargo)"
     dep_docker="$(_cmd_presence docker)"
     dep_nigiri="$(_cmd_presence nigiri)"
-    dep_bitcoind="$(_cmd_presence bitcoind)"
-    dep_bitcoin_cli="$(_cmd_presence bitcoin-cli)"
+    dep_bitcoind="$(_bitcoind_bin_status bitcoind "${BITCOIND_BIN:-}")"
+    dep_bitcoin_cli="$(_bitcoind_bin_status bitcoin-cli "${BITCOIN_CLI_BIN:-}")"
     dep_bc="$(_cmd_presence bc)"
 
     if [[ "$OUTPUT_FORMAT" == "json" ]]; then
@@ -1015,8 +1029,8 @@ cmd_doctor() {
     dep_cargo="$(_cmd_presence cargo)"
     dep_docker="$(_cmd_presence docker)"
     dep_nigiri="$(_cmd_presence nigiri)"
-    dep_bitcoind="$(_cmd_presence bitcoind)"
-    dep_bitcoin_cli="$(_cmd_presence bitcoin-cli)"
+    dep_bitcoind="$(_bitcoind_bin_status bitcoind "${BITCOIND_BIN:-}")"
+    dep_bitcoin_cli="$(_bitcoind_bin_status bitcoin-cli "${BITCOIN_CLI_BIN:-}")"
     dep_bdk_cli="$(_cmd_presence bdk-cli)"
     dep_shellcheck="$(_cmd_presence shellcheck)"
     dep_bc="$(_cmd_presence bc)"
@@ -1043,7 +1057,7 @@ cmd_doctor() {
 
     # Regtest backend readiness
     if [[ "$_DETECTED_BACKEND" == "unavailable" ]]; then
-        issues+=("no regtest backend available (install bitcoind+bitcoin-cli, nigiri, or docker)")
+        issues+=("no regtest backend available (install bitcoind+bitcoin-cli, run 'source lib.sh && bitcoind_download', or install nigiri/docker)")
     fi
 
     # Non-blocking warnings
@@ -1342,7 +1356,7 @@ cmd_status() {
     info "Backend:  ${_BACKEND}"
     info "Strategy: ${_BACKEND_STRATEGY}"
     if [[ "$_BACKEND" == "unavailable" ]]; then
-        echo -e "  Status:  ${_COLOR_YELLOW}unavailable${_COLOR_RESET} (install bitcoind+bitcoin-cli, nigiri, or docker)"
+        echo -e "  Status:  ${_COLOR_YELLOW}unavailable${_COLOR_RESET} (install bitcoind+bitcoin-cli, run 'source lib.sh && bitcoind_download', or install nigiri/docker)"
     elif nigiri_rpc getblockchaininfo &>/dev/null; then
         local rpc_info
         rpc_info="$(nigiri_rpc getblockchaininfo 2>/dev/null)"

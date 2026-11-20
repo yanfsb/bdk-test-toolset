@@ -496,7 +496,24 @@ case "\${1:-}" in
                 printf '{"xprv":"tprv8ZgxMBicQKsPeMockSecretRootKey1234567890"}\n'
                 ;;
             derive)
-                printf '{"xprv":"tprv8ZgxMBicQKsPeMockDerivedKey9876543210"}\n'
+                shift
+                has_dpath=0
+                while [[ \$# -gt 0 ]]; do
+                    case "\$1" in
+                        --path)
+                            echo "ERROR: legacy --path is not supported in bdk-cli 4.0; use --derivation_path" >&2
+                            exit 2
+                            ;;
+                        --derivation_path|-p) has_dpath=1; shift 2 ;;
+                        --xprv|-x) shift 2 ;;
+                        *) shift ;;
+                    esac
+                done
+                if (( has_dpath != 1 )); then
+                    echo "ERROR: missing --derivation_path" >&2
+                    exit 2
+                fi
+                printf '{"xprv":"[5904ab84/84'\''/1'\''/0'\'']tprv8ZgxMBicQKsPeMockDerivedKey9876543210/*"}\n'
                 ;;
         esac
         ;;
@@ -568,8 +585,8 @@ EOF
         red "bdk_wallet_init failed with mock bdk-cli 4.0.0: ${init_output}"
     fi
 
-    if grep -q -- '--ext-descriptor' "$args_log" && grep -q -- '--int-descriptor' "$args_log"; then
-        green "bdk_wallet_init passes --ext-descriptor and --int-descriptor"
+    if grep -q -- '--ext-descriptor' "$args_log" && grep -q -- '--int-descriptor' "$args_log" && ! grep -q '/\*/' "$args_log"; then
+        green "bdk_wallet_init passes valid --ext-descriptor and --int-descriptor (no double wildcard)"
     else
         red "bdk_wallet_init did not pass expected descriptor flags"
     fi

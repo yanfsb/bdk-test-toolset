@@ -22,7 +22,7 @@ bash tests/test_cli.sh
 # Scaffold a new repro (targets: bdk_wallet, bdk, bdk-tx, bdk-cli)
 ./bdk-test new 500                                # bash template (bdk_wallet)
 ./bdk-test new 500 --rust                         # bash + Rust crate template
-./bdk-test new 500 --target bdk --crate bdk_chain # workspace crate template
+./bdk-test new 500 --target bdk --crate chain     # workspace crate template
 ./bdk-test new 500 --target bdk-tx --rust         # bdk-tx template
 ./bdk-test new 500 --target bdk-cli               # bdk-cli template
 
@@ -98,7 +98,7 @@ This matters when testing with forks or worktrees — set the env var, use `conf
 - Self-tests use `export STATE_FILE="/tmp/..."` to avoid polluting real state
 - `assert_eq` is string comparison; `assert_gt`, `wait_for`, `btc_to_sats`, and `sats_to_btc` use bash arithmetic / `awk` (no `bc` required)
 - The `nigiri_rpc` wrapper strips ANSI color codes with `sed` because nigiri CLI emits them even when piped
-- macOS `sed` requires `sed -i ''` (BSD sed) — the library handles this in `save_state`
+- `save_state` rewrites `state.env` via a pure-bash temp file + atomic `mv` (no `sed -i`), so values with `|`, `&`, `\`, or `'` work identically on macOS and Linux
 
 ## Roadmap
 

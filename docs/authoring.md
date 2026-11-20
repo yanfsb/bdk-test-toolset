@@ -8,7 +8,9 @@ lifecycle, wallet, assertion, and state helpers belong in the toolset.
 
 ```bash
 bdk-test new 500 --target bdk_wallet
-bdk-test new 501 --target bdk --rust
+bdk-test new 501 --target bdk --crate chain --rust
+bdk-test new 502 --target bdk-tx --rust
+bdk-test new 503 --target bdk-cli
 ```
 
 The generated directory is `bdk-prNNN-repro`. It contains:
@@ -22,11 +24,9 @@ The generated directory is `bdk-prNNN-repro`. It contains:
 
 ## Targets
 
-`bdk_wallet` repros can use Nigiri, `bdk-cli`, and the wallet helpers in
-`lib.sh`. `bdk` repros are Cargo-oriented and should select the smallest affected
-workspace crate. The `--target bdk --rust` scaffold starts with a path dependency
-to `bdk/crates/chain`; replace it with the affected crate when authoring the
-case.
+- `bdk_wallet` and `bdk-cli` repros can use the Docker-free `bitcoind` backend (`BDK_TEST_BACKEND=bitcoind`) or Nigiri, `bdk-cli`, and the wallet helpers in `lib.sh`.
+- `bdk` repros are Cargo-oriented and select the affected workspace crate via `--crate <name>` (default: `chain`, resolving to `bdk/crates/<name>`).
+- `bdk-tx` repros target the `bdk-tx` crate at `BDK_TX_REPO`.
 
 ## Rules
 
@@ -35,4 +35,4 @@ case.
 - Use `save_state`/`load_state` for multi-step runtime state.
 - Use `NO_COLOR=1` in logs intended for CI or agents.
 - Do not use `nigiri push` in mempool-sensitive tests; mine explicitly.
-- Leave branch and worktree preparation to Git tooling outside the sidecar.
+- Keep user checkouts untouched; use the opt-in non-destructive `bdk-test checkout --repo <repo> --pr <N> --worktree <path>` helper (or external Git worktrees) when isolating PR heads.
