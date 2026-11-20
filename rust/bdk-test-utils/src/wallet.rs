@@ -34,7 +34,8 @@ pub fn sync_wallet(wallet: &mut Wallet, rpc: &Client) -> Result<()> {
         0,
         wallet
             .transactions()
-            .filter(|tx| tx.chain_position.is_unconfirmed()),
+            .filter(|tx| tx.chain_position.is_unconfirmed())
+            .map(|tx| tx.tx_node.tx),
     );
 
     while let Some(block) = emitter.next_block()? {
@@ -48,5 +49,41 @@ pub fn sync_wallet(wallet: &mut Wallet, rpc: &Client) -> Result<()> {
     let mempool = emitter.mempool()?;
     wallet.apply_evicted_txs(mempool.evicted);
     wallet.apply_unconfirmed_txs(mempool.update);
+    Ok(())
+}
+
+/// Full-scan and sync a wallet against an Electrum server (e.g., `"tcp://127.0.0.1:50000"`).
+#[cfg(feature = "electrum")]
+pub fn sync_wallet_electrum(
+    wallet: &mut Wallet,
+    electrum_url: &str,
+    stop_gap: usize,
+    batch_size: usize,
+) -> Result<()> {
+    let client = bdk_electrum::BdkElectrumClient::new(
+        bdk_electrum::electrum_client::Client::new(electrum_url)?,
+    );
+    client.populate_tx_cache(wallet.tx_graph().full_txs().map(|tx_node| tx_node.tx));
+
+    let request = wallet.start_full_scan();
+    let update = client.full_scan(request, stop_gap, batch_size, true)?;
+    wallet.apply_update(update)?;
+    Ok(())
+}
+
+/// Full-scan and sync a wallet against an Esplora server (e.g., `"http://127.0.0.1:3000"`).
+#[cfg(feature = "esplora")]
+pub fn sync_wallet_esplora(
+    wallet: &mut Wallet,
+    esplora_url: &str,
+    stop_gap: usize,
+    parallel_requests: usize,
+) -> Result<()> {
+    use bdk_esplora::EsploraExt;
+
+    let client = bdk_esplora::esplora_client::Builder::new(esplora_url).build_blocking();
+    let request = wallet.start_full_scan();
+    let update = client.full_scan(request, stop_gap, parallel_requests)?;
+    wallet.apply_update(update)?;
     Ok(())
 }
