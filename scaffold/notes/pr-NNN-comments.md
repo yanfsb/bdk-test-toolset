@@ -1,4 +1,4 @@
-# Comentários — bdk_wallet PR #{{PR_NUMBER}}
+# Comentários — {{REPO}} PR #{{PR_NUMBER}}
 
 Este arquivo contém **somente** textos prontos para publicar no GitHub. Análise, evidências e tracing completo ficam em `pr-{{PR_NUMBER}}-review.md`.
 

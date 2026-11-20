@@ -32,6 +32,8 @@ jobs:
           bash -n tests/test_cli.sh
           bash -n scaffold/repro.sh
           bash -n scaffold/repro-bdk.sh
+          bash -n scaffold/repro-bdk-tx.sh
+          bash -n scaffold/repro-bdk-cli.sh
 
       - name: Run library self-tests (without bc)
         run: |
@@ -46,3 +48,17 @@ jobs:
 
       - name: Run CLI contract tests
         run: bash tests/test_cli.sh
+
+  rust-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check bdk-test-utils (default features)
+        run: cargo check --manifest-path rust/bdk-test-utils/Cargo.toml
+
+      - name: Check bdk-test-utils (all features)
+        run: cargo check --manifest-path rust/bdk-test-utils/Cargo.toml --all-features
+
+      - name: Test bdk-test-utils
+        run: cargo test --manifest-path rust/bdk-test-utils/Cargo.toml

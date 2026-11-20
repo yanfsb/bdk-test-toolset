@@ -6,7 +6,8 @@ structured output is opt-in.
 
 ## Repro metadata
 
-`bdk-test new NNN` creates `bdk-test.json`:
+`bdk-test new NNN [--target bdk_wallet|bdk|bdk-tx|bdk-cli] [--rust] [--crate NAME]`
+creates `bdk-test.json`:
 
 ```json
 {
@@ -18,6 +19,8 @@ structured output is opt-in.
 }
 ```
 
+Supported targets are `bdk_wallet`, `bdk`, `bdk-tx`, and `bdk-cli`.
+
 This file is versionable and must not contain credentials, descriptors, private
 keys, RPC passwords, or machine-specific runtime state. Runtime state remains in
 `state.env`; reports and logs belong under `.bdk-test/`.
@@ -27,6 +30,7 @@ keys, RPC passwords, or machine-specific runtime state. Runtime state remains in
 Agents and CI should always pass an absolute repro directory:
 
 ```bash
+bdk-test doctor --format json
 bdk-test --repro-dir /path/to/bdk-pr500-repro inspect --format json
 bdk-test --repro-dir /path/to/bdk-pr500-repro lint --format json
 bdk-test --repro-dir /path/to/bdk-pr500-repro run \
@@ -38,30 +42,62 @@ The `$PWD` fallback remains for interactive human use.
 ## Output and exit codes
 
 - Default output is human-readable text.
+- `doctor --format json` checks required and optional dependencies (`bash`,
+  `awk`, `jq`, `git`, `cargo`, `bitcoind`, `bitcoin-cli`, `nigiri`, `docker`,
+  etc.), configured vs. selected regtest backend (`bitcoind` or `nigiri`), and
+  configured repo paths (`BDK_REPO`, `BDK_WALLET_REPO`, `BDK_TX_REPO`,
+  `BDK_CLI_REPO`, `NIGIRI_DIR`). It does not start services. Returns exit code
+  `0` when `ready: true`, non-zero when required dependencies or a regtest
+  backend are missing.
 - `inspect --format json` returns a schema-versioned object describing metadata,
   resolved paths, available dependencies, and warnings. It does not start
   services or read `state.env`.
-- `lint --format json` returns the lint output, status, and exit code.
-- `run --report PATH` writes status, exit code, timestamps, duration, and repro
-  directory. The command preserves the repro's exit code.
+- `lint --format json` returns the lint output, status, error/warning counts,
+  and exit code.
+- `run --report PATH` writes a **schema v2** run report containing:
+  - `schema_version` (`2`), `command` (`"run"`), `repro_dir`, `status`,
+    `exit_code`, `started_at`, `finished_at`, `duration_seconds`
+  - `toolset_version`: toolset git tag/SHA
+  - `backend`: regtest backend used (e.g. `bitcoind` or `nigiri`)
+  - `argv`: command arguments passed to the run
+  - `log_path`: path to the captured run log under `.bdk-test/` (when captured)
+  - repo commit SHAs for the configured BDK repositories (`bdk`, `bdk_wallet`,
+    `bdk-tx`, `bdk-cli`) at execution time
+  The command preserves the repro's exit code.
 - Exit code `0` means success. A non-zero exit code means the requested operation
   failed. The exact non-zero value from `run` is preserved when possible.
 - Set `NO_COLOR=1` or `BDK_TEST_PLAIN=1` when consuming text output.
+
+## Opt-in PR worktree checkout
+
+When a workflow wants an isolated checkout of a PR without modifying any
+existing user checkout, it may invoke the opt-in helper:
+
+```bash
+bdk-test checkout --repo bdk_wallet --pr 500 --worktree /tmp/wt-bdk-wallet-pr500
+```
+
+`bdk-test checkout` fetches the PR ref and creates a new detached git worktree
+at `--worktree <path>`. It is strictly non-destructive: it never switches
+branches, resets, cherry-picks, or mutates any existing user checkout.
 
 ## Effects and authorization
 
 | Operation | Effect | Recommended automation policy |
 |---|---|---|
 | `version` | read-only | allow |
+| `doctor` | read-only environment & backend check | allow |
 | `inspect` | read-only | allow |
 | `lint` | read-only | allow |
 | `new` | creates repro files | explicit scope/approval |
-| `run` | may build, start Docker/Nigiri, write state | explicit phase approval |
-| `clean` | stops services | explicit approval |
+| `checkout` | creates detached git worktree at an explicit path (non-destructive) | explicit scope/approval |
+| `run` | may build, start regtest backend (`bitcoind` or Docker/Nigiri), write state & reports | explicit phase approval |
+| `clean` | stops regtest backend services | explicit approval |
 | `clean --purge` | deletes runtime data and state | human-only by default |
 
-The toolset never fetches PRs, creates branches, cherry-picks commits, or posts
-to GitHub. Those concerns belong to the surrounding workflow.
+The toolset never mutates user checkouts (no branch switches, resets, or
+cherry-picks in existing working trees) and never posts to GitHub. GitHub
+publication always remains a human action.
 
 ## Collaboration modes
 
