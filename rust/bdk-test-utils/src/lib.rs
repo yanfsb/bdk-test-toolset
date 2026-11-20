@@ -10,3 +10,8 @@ mod wallet;
 pub use assertions::*;
 pub use harness::*;
 pub use wallet::*;
+
+#[cfg(feature = "electrum")]
+pub use bdk_electrum;
+#[cfg(feature = "esplora")]
+pub use bdk_esplora;

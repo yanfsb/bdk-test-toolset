@@ -24,6 +24,12 @@ pub struct RegtestHarnessBuilder {
     funding_amount: Option<Amount>,
 }
 
+impl Default for RegtestHarnessBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RegtestHarnessBuilder {
     fn new() -> Self {
         Self {
@@ -55,15 +61,24 @@ impl RegtestHarnessBuilder {
     }
 
     pub fn build(self) -> Result<RegtestHarness> {
-        let rpc_url = format!("http://{}", self.rpc_url);
-        let rpc = Client::new(&rpc_url, Auth::UserPass(self.rpc_user, self.rpc_pass))?;
+        let descriptor = self.descriptor.ok_or_else(|| {
+            anyhow::anyhow!(
+                "missing descriptor: call .with_descriptor(desc, change) before .build()"
+            )
+        })?;
+        let change_descriptor = self.change_descriptor.ok_or_else(|| {
+            anyhow::anyhow!(
+                "missing change descriptor: call .with_descriptor(desc, change) before .build()"
+            )
+        })?;
 
-        let descriptor = self
-            .descriptor
-            .unwrap_or_else(|| "wpkh(tprv...)".to_string());
-        let change_descriptor = self
-            .change_descriptor
-            .unwrap_or_else(|| "wpkh(tprv...)".to_string());
+        let rpc_url = if self.rpc_url.starts_with("http://") || self.rpc_url.starts_with("https://")
+        {
+            self.rpc_url
+        } else {
+            format!("http://{}", self.rpc_url)
+        };
+        let rpc = Client::new(&rpc_url, Auth::UserPass(self.rpc_user, self.rpc_pass))?;
 
         let wallet = crate::wallet::create_regtest_wallet(&descriptor, &change_descriptor)?;
 
@@ -87,6 +102,12 @@ impl RegtestHarnessBuilder {
 impl RegtestHarness {
     pub fn new() -> RegtestHarnessBuilder {
         RegtestHarnessBuilder::new()
+    }
+
+    /// Return the current wallet balance.
+    pub fn balance(&self) -> bdk_wallet::Balance {
+        let wallet = self.wallet.lock().unwrap();
+        wallet.balance()
     }
 
     /// Sync the wallet against the bitcoind RPC backend.
@@ -116,5 +137,27 @@ impl RegtestHarness {
         drop(wallet);
         self.rpc.generate_to_address(n, &addr.address)?;
         self.sync()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_fails_fast_when_descriptors_missing() {
+        let err = RegtestHarness::new()
+            .build()
+            .err()
+            .expect("build() should fail when descriptors are not provided");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("descriptor"),
+            "expected missing-descriptor error, got: {msg}"
+        );
+        assert!(
+            !msg.contains("tprv"),
+            "build() should not fall back to placeholder descriptors, got: {msg}"
+        );
     }
 }

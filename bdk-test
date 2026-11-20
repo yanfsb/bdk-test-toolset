@@ -37,30 +37,172 @@ repro_dir() {
     fi
 }
 
+_abs_path() {
+    local p="$1"
+    local suffix=""
+    local cur="$p"
+    while [[ ! -d "$cur" && "$cur" != "/" && "$cur" != "." ]]; do
+        if [[ -n "$suffix" ]]; then
+            suffix="$(basename "$cur")/$suffix"
+        else
+            suffix="$(basename "$cur")"
+        fi
+        cur="$(dirname "$cur")"
+    done
+    local base_real
+    if [[ -d "$cur" ]]; then
+        base_real="$(cd "$cur" && pwd -P)"
+    else
+        base_real="$cur"
+    fi
+    if [[ -n "$suffix" ]]; then
+        printf "%s/%s" "${base_real%/}" "$suffix"
+    else
+        printf "%s" "$base_real"
+    fi
+}
+
+_relpath() {
+    local from_dir="$1"
+    local to_path="$2"
+    awk -v from="$from_dir" -v to="$to_path" '
+        BEGIN {
+            sub(/\/+$/, "", from)
+            sub(/\/+$/, "", to)
+            nf = split(from, fa, "/")
+            nt = split(to, ta, "/")
+            i = 1
+            while (i <= nf && i <= nt && fa[i] == ta[i]) i++
+            out = ""
+            for (j = i; j <= nf; j++) {
+                if (fa[j] != "") out = (out == "" ? ".." : out "/..")
+            }
+            for (j = i; j <= nt; j++) {
+                if (ta[j] != "") out = (out == "" ? ta[j] : out "/" ta[j])
+            }
+            if (out == "") out = "."
+            print out
+        }
+    '
+}
+
+_replace_literal_in_file() {
+    local file="$1"
+    local needle="$2"
+    local replacement="$3"
+    local tmp="${file}.tmp.$$"
+    awk -v n="$needle" -v r="$replacement" '
+        {
+            out = ""
+            s = $0
+            while ((idx = index(s, n)) > 0) {
+                out = out substr(s, 1, idx - 1) r
+                s = substr(s, idx + length(n))
+            }
+            print out s
+        }
+    ' "$file" > "$tmp"
+    mv "$tmp" "$file"
+}
+
+_checkout_metadata_json() {
+    local repo_path="${1:-}"
+    if [[ -z "$repo_path" || ! -d "$repo_path" ]]; then
+        jq -n --arg path "$repo_path" '{path: $path, present: false, sha: null, dirty: null}'
+        return 0
+    fi
+    local sha=""
+    local dirty="null"
+    if command -v git &>/dev/null && git -C "$repo_path" rev-parse --is-inside-work-tree &>/dev/null; then
+        sha="$(git -C "$repo_path" rev-parse HEAD 2>/dev/null || true)"
+        if [[ -n "$(git -C "$repo_path" status --porcelain 2>/dev/null || true)" ]]; then
+            dirty="true"
+        else
+            dirty="false"
+        fi
+    fi
+    if [[ -n "$sha" ]]; then
+        jq -n --arg path "$repo_path" --arg sha "$sha" --argjson dirty "$dirty" \
+            '{path: $path, present: true, sha: $sha, dirty: $dirty}'
+    else
+        jq -n --arg path "$repo_path" '{path: $path, present: true, sha: null, dirty: null}'
+    fi
+}
+
 write_run_report() {
     local report_path="$1"
     local exit_code="$2"
     local started_epoch="$3"
     local started_at="$4"
-    local finished_at
-    local finished_epoch
-    local duration
+    local executed_script="${5:-}"
+    local log_path="${6:-}"
+    shift 6 || true
+    local -a run_argv=("$@")
 
-    require_json_tool || return 1
+    if ! command -v jq &>/dev/null; then
+        echo "Warning: jq is not installed; skipping run report at ${report_path}" >&2
+        return 0
+    fi
+
+    _load_toolset_config
+    _detect_backend_readonly
+
+    local toolset_version="dev"
+    if command -v git &>/dev/null; then
+        toolset_version="$(git -C "$TOOLSET_DIR" describe --tags --always 2>/dev/null || echo dev)"
+    fi
+
+    local finished_epoch finished_at duration
     finished_epoch="$(date +%s)"
     finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     duration=$((finished_epoch - started_epoch))
+
+    local argv_json="[]"
+    if [[ ${#run_argv[@]} -gt 0 ]]; then
+        argv_json="$(printf '%s\n' "${run_argv[@]}" | jq -R . | jq -s .)"
+    fi
+
+    local log_json="null"
+    if [[ -n "$log_path" ]]; then
+        log_json="$(jq -Rn --arg p "$log_path" '$p')"
+    fi
+
+    local bdk_meta wallet_meta cli_meta tx_meta
+    bdk_meta="$(_checkout_metadata_json "${BDK_REPO:-}")"
+    wallet_meta="$(_checkout_metadata_json "${BDK_WALLET_REPO:-}")"
+    cli_meta="$(_checkout_metadata_json "${BDK_CLI_REPO:-}")"
+    tx_meta="$(_checkout_metadata_json "${BDK_TX_REPO:-}")"
+
     mkdir -p "$(dirname "$report_path")"
     jq -n \
         --arg repro_dir "$(repro_dir)" \
+        --arg toolset_version "$toolset_version" \
+        --arg backend "$_DETECTED_BACKEND" \
+        --arg backend_strategy "$_DETECTED_STRATEGY" \
+        --arg script "$executed_script" \
         --arg started_at "$started_at" \
         --arg finished_at "$finished_at" \
         --argjson duration_seconds "$duration" \
         --argjson exit_code "$exit_code" \
-        '{schema_version: 1, command: "run", repro_dir: $repro_dir,
+        --argjson argv "$argv_json" \
+        --argjson log_path "$log_json" \
+        --argjson bdk_meta "$bdk_meta" \
+        --argjson wallet_meta "$wallet_meta" \
+        --argjson cli_meta "$cli_meta" \
+        --argjson tx_meta "$tx_meta" \
+        '{schema_version: 2, command: "run", repro_dir: $repro_dir,
+          toolset_version: $toolset_version,
+          backend: $backend, backend_strategy: $backend_strategy,
+          script: $script, argv: $argv, log_path: $log_path,
           status: (if $exit_code == 0 then "passed" else "failed" end),
           exit_code: $exit_code, started_at: $started_at,
-          finished_at: $finished_at, duration_seconds: $duration_seconds}' \
+          finished_at: $finished_at, duration_seconds: $duration_seconds,
+          checkouts: {
+            bdk: $bdk_meta,
+            bdk_wallet: $wallet_meta,
+            bdk_cli: $cli_meta,
+            bdk_tx: $tx_meta
+          }}' \
         > "$report_path"
 }
 
@@ -76,24 +218,28 @@ Usage: bdk-test [global-options] <command> [args...]
 
 Global options:
   --repro-dir <path>  Run against an explicit repro directory
-  --format <format>   text (default) or json for inspect/lint
+  --format <format>   text (default) or json for inspect/lint/doctor/checkout
 
 Commands:
   new <number>        Scaffold a PR repro as bdk-pr<number>-repro
   new <number> --rust Scaffold with Rust crate template
-  new <number> --target bdk|bdk_wallet
+  new <number> --target bdk_wallet|bdk|bdk-tx|bdk-cli [--crate <name>]
+  checkout            Opt-in non-destructive PR worktree checkout
   inspect             Inspect config and repro metadata without side effects
+  doctor              Check local dependencies, backend availability, and repos
   run                 Run repro.sh in the selected repro directory
   run --step <N>      Run a specific numbered script (multi-step mode)
-  run --report <path> Write a machine-readable run report
-  lint                Validate scripts (bash -n + structural checks)
-  clean               Stop nigiri services
-  clean --purge       Stop nigiri + remove .data/ and state.env
-  status              Show current state (nigiri, wallet, state)
+  run --report <path> Write a machine-readable run report (schema v2)
+  run --log <path>    Tee script output to a log file
+  lint [--strict]     Validate scripts (bash -n + structural checks)
+  clean               Stop regtest backend services
+  clean --purge       Stop services + remove .data/ and state.env
+  status              Show current state (backend, wallet, state)
   version             Show toolset version
 
 Environment:
   BDK_TOOLSET_DIR     Path to the toolset (default: auto-detected)
+  BDK_TEST_BACKEND    Regtest backend: auto (default), bitcoind, or nigiri
   BDK_REPRO_DIR       Default repro directory
   BDK_TEST_DEBUG=1    Enable verbose command output
   NO_COLOR=1          Disable ANSI output from lib.sh
@@ -124,33 +270,56 @@ cmd_new() {
     local raw_name="${1:-}"
     local mode="simple"
     local target_repo="${BDK_TEST_TARGET:-bdk_wallet}"
+    local bdk_crate="chain"
 
-    shift || true
+    if [[ -z "$raw_name" || "$raw_name" == -* ]]; then
+        echo "Usage: bdk-test new <number> [--rust] [--target bdk_wallet|bdk|bdk-tx|bdk-cli] [--crate <name>]" >&2
+        return 1
+    fi
+
+    shift
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --rust) mode="--rust"; shift ;;
+            --rust)
+                mode="--rust"
+                shift
+                ;;
             --target)
-                target_repo="${2:-}"
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --target requires a value (bdk_wallet|bdk|bdk-tx|bdk-cli)" >&2
+                    return 1
+                fi
+                target_repo="$2"
                 shift 2
                 ;;
-            *) shift ;;
+            --crate)
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --crate requires a workspace crate name (e.g. chain, core, bitcoind_rpc)" >&2
+                    return 1
+                fi
+                bdk_crate="$2"
+                shift 2
+                ;;
+            *)
+                echo "Error: unknown option for 'new': $1" >&2
+                return 1
+                ;;
         esac
     done
 
-    if [[ -z "$raw_name" ]]; then
-        echo "Usage: bdk-test new <number> [--rust] [--target bdk|bdk_wallet]" >&2
-        return 1
-    fi
-
     local name
     name="$(normalize_pr_number "$raw_name")" || return 1
-    if [[ "$target_repo" != "bdk" && "$target_repo" != "bdk_wallet" ]]; then
-        echo "Error: target must be bdk or bdk_wallet" >&2
-        return 1
-    fi
+    case "$target_repo" in
+        bdk|bdk_wallet|bdk-tx|bdk-cli) ;;
+        *)
+            echo "Error: unknown target '${target_repo}'. Must be one of: bdk_wallet, bdk, bdk-tx, bdk-cli" >&2
+            return 1
+            ;;
+    esac
+
+    _load_toolset_config
 
     local target
-    # Resolve target relative to btc directory
     if [[ "$PWD" == "$TOOLSET_DIR" || "$PWD" == "$TOOLSET_DIR/"* ]]; then
         target="$(dirname "$TOOLSET_DIR")/repros/bdk-pr${name}-repro"
     else
@@ -159,48 +328,115 @@ cmd_new() {
 
     if [[ -d "$target" ]]; then
         echo "Error: directory already exists: ${target}" >&2
-        exit 1
+        return 1
     fi
 
     echo "Scaffolding PR repro: ${target}"
 
     # Base files
     local repro_template="$TOOLSET_DIR/scaffold/repro.sh"
-    if [[ "$target_repo" == "bdk" ]]; then
-        repro_template="$TOOLSET_DIR/scaffold/repro-bdk.sh"
-    fi
+    case "$target_repo" in
+        bdk)     repro_template="$TOOLSET_DIR/scaffold/repro-bdk.sh" ;;
+        bdk-tx)  repro_template="$TOOLSET_DIR/scaffold/repro-bdk-tx.sh" ;;
+        bdk-cli) repro_template="$TOOLSET_DIR/scaffold/repro-bdk-cli.sh" ;;
+    esac
+
     mkdir -p "$target/patches"
     cp "$repro_template" "$target/repro.sh"
     cp "$TOOLSET_DIR/scaffold/README.md" "$target/README.md"
     cp "$TOOLSET_DIR/scaffold/.gitignore" "$target/.gitignore"
 
-    # Replace placeholders
-    if [[ "$OSTYPE" == "darwin"* ]]; then
-        sed -i '' "s/{{PR_NAME}}/${name}/g" "$target/repro.sh"
-        sed -i '' "s/{{PR_NAME}}/${name}/g" "$target/README.md"
-    else
-        sed -i "s/{{PR_NAME}}/${name}/g" "$target/repro.sh"
-        sed -i "s/{{PR_NAME}}/${name}/g" "$target/README.md"
-    fi
+    _replace_literal_in_file "$target/repro.sh" "{{PR_NAME}}" "$name"
+    _replace_literal_in_file "$target/README.md" "{{PR_NAME}}" "$name"
 
     # Rust template
     if [[ "$mode" == "--rust" ]]; then
-        mkdir -p "$target/rust-repro/src"
-        cp -r "$TOOLSET_DIR/scaffold/rust-repro/." "$target/rust-repro/" 2>/dev/null || {
-            # Create minimal Rust project
-            cat > "$target/rust-repro/Cargo.toml" <<RUSTTOML
+        local rust_dir="$target/rust-repro"
+        mkdir -p "$rust_dir/src"
+        local abs_rust_dir
+        abs_rust_dir="$(_abs_path "$rust_dir")"
+        local utils_rel
+        utils_rel="$(_relpath "$abs_rust_dir" "$(_abs_path "$TOOLSET_DIR/rust/bdk-test-utils")")"
+
+        case "$target_repo" in
+            bdk)
+                local bdk_crate_dir="${BDK_REPO}/crates/${bdk_crate}"
+                local crate_rel
+                crate_rel="$(_relpath "$abs_rust_dir" "$(_abs_path "$bdk_crate_dir")")"
+                local crate_dep_name="bdk_${bdk_crate}"
+                if [[ -f "$bdk_crate_dir/Cargo.toml" ]]; then
+                    local parsed_name
+                    parsed_name="$(awk -F'"' '/^name[[:space:]]*=[[:space:]]*"/ { print $2; exit }' "$bdk_crate_dir/Cargo.toml")"
+                    if [[ -n "$parsed_name" ]]; then
+                        crate_dep_name="$parsed_name"
+                    fi
+                fi
+                cat > "$rust_dir/Cargo.toml" <<RUSTTOML
 [package]
 name = "pr-${name}-repro"
 version = "0.0.1"
 edition = "2021"
 
 [dependencies]
-bdk_wallet = { path = "../../../../bdk_wallet" }
-bdk-test-utils = { path = "../../../bdk-test-toolset/rust/bdk-test-utils" }
+${crate_dep_name} = { path = "${crate_rel}" }
 anyhow = "1"
 RUSTTOML
+                cat > "$rust_dir/src/main.rs" <<RUSTSRC
+// PR #${name} reproduction for the bdk workspace (crate: ${crate_dep_name}).
+// Add the smallest failing or validating case for the affected crate here.
 
-            cat > "$target/rust-repro/src/main.rs" <<RUSTSRC
+fn main() -> anyhow::Result<()> {
+    println!("PR #${name}: bdk target scaffold (${crate_dep_name})");
+    Ok(())
+}
+RUSTSRC
+                ;;
+            bdk-tx)
+                local tx_rel
+                tx_rel="$(_relpath "$abs_rust_dir" "$(_abs_path "${BDK_TX_REPO}")")"
+                cat > "$rust_dir/Cargo.toml" <<RUSTTOML
+[package]
+name = "pr-${name}-repro"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+bdk_tx = { path = "${tx_rel}" }
+anyhow = "1"
+RUSTTOML
+                cat > "$rust_dir/src/main.rs" <<RUSTSRC
+// PR #${name} reproduction for bdk-tx.
+// Add the smallest failing or validating case here.
+
+fn main() -> anyhow::Result<()> {
+    println!("PR #${name}: bdk-tx target scaffold");
+    Ok(())
+}
+RUSTSRC
+                ;;
+            *)
+                local wallet_rel
+                wallet_rel="$(_relpath "$abs_rust_dir" "$(_abs_path "${BDK_WALLET_REPO}")")"
+                if [[ -f "$TOOLSET_DIR/scaffold/rust-repro/Cargo.toml" && -f "$TOOLSET_DIR/scaffold/rust-repro/src/main.rs" ]]; then
+                    cp "$TOOLSET_DIR/scaffold/rust-repro/Cargo.toml" "$rust_dir/Cargo.toml"
+                    cp "$TOOLSET_DIR/scaffold/rust-repro/src/main.rs" "$rust_dir/src/main.rs"
+                    _replace_literal_in_file "$rust_dir/Cargo.toml" "{{PR_NAME}}" "$name"
+                    _replace_literal_in_file "$rust_dir/Cargo.toml" "{{BDK_WALLET_PATH}}" "$wallet_rel"
+                    _replace_literal_in_file "$rust_dir/Cargo.toml" "{{BDK_TEST_UTILS_PATH}}" "$utils_rel"
+                    _replace_literal_in_file "$rust_dir/src/main.rs" "{{PR_NAME}}" "$name"
+                else
+                    cat > "$rust_dir/Cargo.toml" <<RUSTTOML
+[package]
+name = "pr-${name}-repro"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+bdk_wallet = { path = "${wallet_rel}" }
+bdk-test-utils = { path = "${utils_rel}" }
+anyhow = "1"
+RUSTTOML
+                    cat > "$rust_dir/src/main.rs" <<RUSTSRC
 // PR #${name} reproduction — Rust test harness
 //
 // Usage:
@@ -208,7 +444,6 @@ RUSTTOML
 //   cargo run --release
 
 use bdk_test_utils::RegtestHarness;
-use bdk_wallet::bitcoin::Amount;
 use std::env;
 
 fn main() -> anyhow::Result<()> {
@@ -219,35 +454,16 @@ fn main() -> anyhow::Result<()> {
         .with_descriptor(&desc, &change)
         .build()?;
 
-    println!("Wallet balance: {:?}", h.wallet.balance());
+    println!("Wallet balance: {:?}", h.balance());
 
     // TODO: Implement PR-specific test logic here
 
     Ok(())
 }
 RUSTSRC
-        }
-        if [[ "$target_repo" == "bdk" ]]; then
-            cat > "$target/rust-repro/Cargo.toml" <<RUSTTOML
-[package]
-name = "pr-${name}-repro"
-version = "0.0.1"
-edition = "2021"
-
-[dependencies]
-bdk_chain = { path = "../../../../bdk/crates/chain" }
-anyhow = "1"
-RUSTTOML
-            cat > "$target/rust-repro/src/main.rs" <<RUSTSRC
-// PR #${name} reproduction for the bdk workspace.
-// Add the smallest failing or validating case for the affected crate here.
-
-fn main() -> anyhow::Result<()> {
-    println!("PR #${name}: bdk target scaffold");
-    Ok(())
-}
-RUSTSRC
-        fi
+                fi
+                ;;
+        esac
         echo "  + Rust crate template (rust-repro/)"
     fi
 
@@ -256,17 +472,25 @@ RUSTSRC
     cp "$TOOLSET_DIR/scaffold/notes/pr-NNN-review.md" "$target/notes/pr-${name}-review.md"
     cp "$TOOLSET_DIR/scaffold/notes/pr-NNN-comments.md" "$target/notes/pr-${name}-comments.md"
 
-    # Replace placeholders in notes
-    if [[ "$OSTYPE" == "darwin"* ]]; then
-        sed -i '' "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-review.md"
-        sed -i '' "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-comments.md"
-    else
-        sed -i "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-review.md"
-        sed -i "s/{{PR_NUMBER}}/${name}/g" "$target/notes/pr-${name}-comments.md"
-    fi
+    _replace_literal_in_file "$target/notes/pr-${name}-review.md" "{{PR_NUMBER}}" "$name"
+    _replace_literal_in_file "$target/notes/pr-${name}-review.md" "{{REPO}}" "$target_repo"
+    _replace_literal_in_file "$target/notes/pr-${name}-comments.md" "{{PR_NUMBER}}" "$name"
+    _replace_literal_in_file "$target/notes/pr-${name}-comments.md" "{{REPO}}" "$target_repo"
 
     local repository_url="https://github.com/bitcoindevkit/${target_repo}/pull/${name}"
-    cat > "$target/bdk-test.json" <<MANIFEST
+    if [[ "$target_repo" == "bdk" ]]; then
+        cat > "$target/bdk-test.json" <<MANIFEST
+{
+  "schema_version": 1,
+  "repository": "${target_repo}",
+  "crate": "${bdk_crate}",
+  "pr_number": ${name},
+  "pr_url": "${repository_url}",
+  "wallet_name": "pr${name}"
+}
+MANIFEST
+    else
+        cat > "$target/bdk-test.json" <<MANIFEST
 {
   "schema_version": 1,
   "repository": "${target_repo}",
@@ -275,14 +499,154 @@ RUSTSRC
   "wallet_name": "pr${name}"
 }
 MANIFEST
+    fi
 
     chmod +x "$target/repro.sh"
 
+    local display_target
+    display_target="$(_relpath "$(_abs_path "$PWD")" "$(_abs_path "$target")")"
+
     echo ""
     echo "Done! Next steps:"
-    echo "  cd bdk-pr${name}-repro"
+    echo "  cd ${display_target}"
     echo "  # Edit repro.sh with your PR-specific test logic"
     echo "  bdk-test run"
+}
+
+# ─────────────────────────────────────────────────────────
+# checkout — opt-in non-destructive PR worktree helper
+# ─────────────────────────────────────────────────────────
+
+cmd_checkout() {
+    local repo_key=""
+    local raw_pr=""
+    local worktree_path=""
+    local remote="origin"
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --repo)
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --repo requires a value (bdk|bdk_wallet|bdk-cli|bdk-tx)" >&2
+                    return 1
+                fi
+                repo_key="$2"
+                shift 2
+                ;;
+            --pr)
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --pr requires a PR number" >&2
+                    return 1
+                fi
+                raw_pr="$2"
+                shift 2
+                ;;
+            --worktree)
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --worktree requires a target directory path" >&2
+                    return 1
+                fi
+                worktree_path="$2"
+                shift 2
+                ;;
+            --remote)
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --remote requires a git remote name" >&2
+                    return 1
+                fi
+                remote="$2"
+                shift 2
+                ;;
+            *)
+                echo "Error: unknown option for 'checkout': $1" >&2
+                return 1
+                ;;
+        esac
+    done
+
+    if [[ -z "$repo_key" || -z "$raw_pr" || -z "$worktree_path" ]]; then
+        echo "Usage: bdk-test checkout --repo <bdk|bdk_wallet|bdk-cli|bdk-tx> --pr <number> --worktree <path> [--remote origin]" >&2
+        return 1
+    fi
+
+    if ! command -v git &>/dev/null; then
+        echo "Error: git is required for checkout" >&2
+        return 1
+    fi
+
+    local pr_num
+    pr_num="$(normalize_pr_number "$raw_pr")" || return 1
+
+    _load_toolset_config
+
+    local base_repo=""
+    case "$repo_key" in
+        bdk)        base_repo="${BDK_REPO:-}" ;;
+        bdk_wallet) base_repo="${BDK_WALLET_REPO:-}" ;;
+        bdk-cli)    base_repo="${BDK_CLI_REPO:-}" ;;
+        bdk-tx)     base_repo="${BDK_TX_REPO:-}" ;;
+        *)
+            echo "Error: unknown --repo '${repo_key}'. Must be one of: bdk, bdk_wallet, bdk-cli, bdk-tx" >&2
+            return 1
+            ;;
+    esac
+
+    if [[ -z "$base_repo" || ! -d "$base_repo" ]] || ! git -C "$base_repo" rev-parse --is-inside-work-tree &>/dev/null; then
+        echo "Error: base git repository not found for '${repo_key}': ${base_repo}" >&2
+        return 1
+    fi
+
+    # Fetch PR head into FETCH_HEAD only (does not modify base branch or working tree,
+    # so uncommitted local changes in base_repo remain completely untouched)
+    git -C "$base_repo" fetch "$remote" "pull/${pr_num}/head" >&2 || {
+        echo "Error: failed to fetch pull/${pr_num}/head from ${remote} in ${base_repo}" >&2
+        return 1
+    }
+
+    local target_sha
+    target_sha="$(git -C "$base_repo" rev-parse FETCH_HEAD)"
+    local status_msg="created"
+
+    if [[ -e "$worktree_path" ]]; then
+        if [[ -d "$worktree_path" ]] && git -C "$worktree_path" rev-parse --is-inside-work-tree &>/dev/null; then
+            local existing_sha
+            existing_sha="$(git -C "$worktree_path" rev-parse HEAD 2>/dev/null || true)"
+            local existing_dirty
+            existing_dirty="$(git -C "$worktree_path" status --porcelain 2>/dev/null || true)"
+            if [[ "$existing_sha" == "$target_sha" && -z "$existing_dirty" ]]; then
+                status_msg="up-to-date"
+            else
+                echo "Error: worktree already exists at ${worktree_path} (dirty or at different commit ${existing_sha})" >&2
+                return 1
+            fi
+        else
+            echo "Error: path already exists and is not a git worktree: ${worktree_path}" >&2
+            return 1
+        fi
+    else
+        mkdir -p "$(dirname "$worktree_path")"
+        git -C "$base_repo" worktree add --detach "$worktree_path" "$target_sha" >&2 || {
+            echo "Error: failed to create git worktree at ${worktree_path}" >&2
+            return 1
+        }
+    fi
+
+    if [[ "$OUTPUT_FORMAT" == "json" ]]; then
+        require_json_tool || return 1
+        jq -n \
+            --arg repo "$repo_key" \
+            --arg base_repo "$base_repo" \
+            --arg worktree "$worktree_path" \
+            --arg sha "$target_sha" \
+            --arg status "$status_msg" \
+            --argjson pr_number "$pr_num" \
+            '{schema_version: 1, command: "checkout", status: $status,
+              repository: $repo, pr_number: $pr_number, sha: $sha,
+              base_repo: $base_repo, worktree: $worktree}'
+        return 0
+    fi
+
+    echo "PR #${pr_num} (${repo_key}) ${status_msg} at ${worktree_path} (${target_sha})"
 }
 
 # ─────────────────────────────────────────────────────────
@@ -290,18 +654,47 @@ MANIFEST
 # ─────────────────────────────────────────────────────────
 
 cmd_run() {
+    local -a run_argv=("$@")
     local step_num=""
     local report_path=""
+    local log_path=""
     local script=""
-    local started_epoch="$(date +%s)"
-    local started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local started_epoch
+    started_epoch="$(date +%s)"
+    local started_at
+    started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     local rc=0
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --step) step_num="${2:-}"; shift 2 ;;
-            --report) report_path="${2:-}"; shift 2 ;;
-            *) shift ;;
+            --step)
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --step requires a step prefix" >&2
+                    return 1
+                fi
+                step_num="$2"
+                shift 2
+                ;;
+            --report)
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --report requires an output path" >&2
+                    return 1
+                fi
+                report_path="$2"
+                shift 2
+                ;;
+            --log)
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --log requires an output path" >&2
+                    return 1
+                fi
+                log_path="$2"
+                shift 2
+                ;;
+            *)
+                echo "Error: unknown option for 'run': $1" >&2
+                return 1
+                ;;
         esac
     done
 
@@ -318,15 +711,127 @@ cmd_run() {
     else
         echo "Running: ${script}"
         set +e
-        bash "$script"
-        rc=$?
+        if [[ -n "$log_path" ]]; then
+            mkdir -p "$(dirname "$log_path")"
+            bash "$script" 2>&1 | tee "$log_path"
+            rc="${PIPESTATUS[0]}"
+        else
+            bash "$script"
+            rc=$?
+        fi
         set -e
     fi
 
     if [[ -n "$report_path" ]]; then
-        write_run_report "$report_path" "$rc" "$started_epoch" "$started_at" || return 1
+        write_run_report "$report_path" "$rc" "$started_epoch" "$started_at" "$script" "$log_path" "${run_argv[@]}" || true
     fi
     return "$rc"
+}
+
+# ─────────────────────────────────────────────────────────
+# Shared diagnostics helpers
+# ─────────────────────────────────────────────────────────
+
+_cmd_presence() {
+    if command -v "$1" &>/dev/null; then
+        printf "present"
+    else
+        printf "missing"
+    fi
+}
+
+_dir_presence() {
+    if [[ -n "${1:-}" && -d "$1" ]]; then
+        printf "present"
+    else
+        printf "missing"
+    fi
+}
+
+_load_toolset_config() {
+    if [[ -f "$TOOLSET_DIR/config" ]]; then
+        # shellcheck source=config
+        source "$TOOLSET_DIR/config"
+    fi
+}
+
+_bitcoind_bin_status() {
+    local name="$1"
+    local override_var="$2"
+    local cache_bin="${BDK_TEST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bdk-test-toolset}/bitcoin/bin"
+    if [[ -n "${override_var}" && -x "${override_var}" ]]; then
+        printf "present"
+    elif command -v "$name" &>/dev/null; then
+        printf "present"
+    elif [[ -x "${cache_bin}/${name}" ]]; then
+        printf "cached"
+    else
+        printf "missing"
+    fi
+}
+
+_bitcoind_available_readonly() {
+    local d_status cli_status
+    d_status="$(_bitcoind_bin_status bitcoind "${BITCOIND_BIN:-}")"
+    cli_status="$(_bitcoind_bin_status bitcoin-cli "${BITCOIN_CLI_BIN:-}")"
+    if [[ "$d_status" == "missing" || "$cli_status" == "missing" ]]; then
+        return 1
+    fi
+    if [[ "$d_status" == "cached" || "$cli_status" == "cached" ]]; then
+        _BITCOIND_DETECTED_STRATEGY="cached"
+    else
+        _BITCOIND_DETECTED_STRATEGY="binary"
+    fi
+    return 0
+}
+
+_detect_backend_readonly() {
+    local requested="${BDK_TEST_BACKEND:-auto}"
+    local nigiri_dir="${NIGIRI_DIR:-}"
+
+    _DETECTED_BACKEND="unavailable"
+    _DETECTED_STRATEGY="unavailable"
+    _DETECTED_NIGIRI_STRATEGY="unavailable"
+    _BITCOIND_DETECTED_STRATEGY="binary"
+
+    if command -v nigiri &>/dev/null; then
+        _DETECTED_NIGIRI_STRATEGY="cli"
+    elif command -v docker &>/dev/null && [[ -f "${nigiri_dir}/docker-compose.yml" ]]; then
+        _DETECTED_NIGIRI_STRATEGY="compose"
+    elif command -v docker &>/dev/null; then
+        _DETECTED_NIGIRI_STRATEGY="docker"
+    fi
+
+    case "$requested" in
+        bitcoind)
+            if _bitcoind_available_readonly; then
+                _DETECTED_BACKEND="bitcoind"
+                _DETECTED_STRATEGY="$_BITCOIND_DETECTED_STRATEGY"
+            fi
+            ;;
+        nigiri)
+            if [[ "$_DETECTED_NIGIRI_STRATEGY" != "unavailable" ]]; then
+                _DETECTED_BACKEND="nigiri"
+                _DETECTED_STRATEGY="$_DETECTED_NIGIRI_STRATEGY"
+            fi
+            ;;
+        auto)
+            if [[ "$_DETECTED_NIGIRI_STRATEGY" == "cli" || "$_DETECTED_NIGIRI_STRATEGY" == "compose" ]]; then
+                _DETECTED_BACKEND="nigiri"
+                _DETECTED_STRATEGY="$_DETECTED_NIGIRI_STRATEGY"
+            elif _bitcoind_available_readonly; then
+                _DETECTED_BACKEND="bitcoind"
+                _DETECTED_STRATEGY="$_BITCOIND_DETECTED_STRATEGY"
+            elif [[ "$_DETECTED_NIGIRI_STRATEGY" == "docker" ]]; then
+                _DETECTED_BACKEND="nigiri"
+                _DETECTED_STRATEGY="docker"
+            fi
+            ;;
+        *)
+            _DETECTED_BACKEND="unavailable"
+            _DETECTED_STRATEGY="invalid"
+            ;;
+    esac
 }
 
 # ─────────────────────────────────────────────────────────
@@ -334,6 +839,11 @@ cmd_run() {
 # ─────────────────────────────────────────────────────────
 
 cmd_inspect() {
+    if [[ $# -gt 0 ]]; then
+        echo "Error: unknown option for 'inspect': $1" >&2
+        return 1
+    fi
+
     local directory
     local manifest
     local manifest_present=false
@@ -343,9 +853,13 @@ cmd_inspect() {
     local wallet_name=""
     local toolset_version="dev"
     local nigiri_strategy="unavailable"
+    local nigiri_dir=""
     local bdk_repo=""
     local wallet_repo=""
     local cli_repo=""
+    local tx_repo=""
+    local rust_bitcoin_repo=""
+    local rust_miniscript_repo=""
     local warnings=""
     local has_repro=false
     local has_step_scripts=false
@@ -357,21 +871,15 @@ cmd_inspect() {
         return 1
     fi
 
-    if [[ -f "$TOOLSET_DIR/config" ]]; then
-        # shellcheck disable=SC1091
-        source "$TOOLSET_DIR/config"
-    fi
+    _load_toolset_config
 
     if command -v git &>/dev/null; then
         toolset_version="$(git -C "$TOOLSET_DIR" describe --tags --always 2>/dev/null || echo dev)"
     fi
-    if command -v nigiri &>/dev/null; then
-        nigiri_strategy="cli"
-    elif command -v docker &>/dev/null && [[ -f "${NIGIRI_DIR:-}/docker-compose.yml" ]]; then
-        nigiri_strategy="compose"
-    elif command -v docker &>/dev/null; then
-        nigiri_strategy="docker"
-    fi
+
+    _detect_backend_readonly
+    nigiri_strategy="$_DETECTED_NIGIRI_STRATEGY"
+    nigiri_dir="${NIGIRI_DIR:-}"
 
     if [[ -f "$manifest" ]]; then
         manifest_present=true
@@ -384,17 +892,32 @@ cmd_inspect() {
         warnings="missing bdk-test.json"
     fi
 
-    bdk_repo="${BDK_REPO:-$HOME/www/btc/bdk-repos/bdk}"
-    wallet_repo="${BDK_WALLET_REPO:-$HOME/www/btc/bdk-repos/bdk_wallet}"
-    cli_repo="${BDK_CLI_REPO:-$HOME/www/btc/bdk-repos/bdk-cli}"
+    bdk_repo="${BDK_REPO:-}"
+    wallet_repo="${BDK_WALLET_REPO:-}"
+    cli_repo="${BDK_CLI_REPO:-}"
+    tx_repo="${BDK_TX_REPO:-}"
+    rust_bitcoin_repo="${RUST_BITCOIN_REPO:-}"
+    rust_miniscript_repo="${RUST_MINISCRIPT_REPO:-}"
     [[ -d "$bdk_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_REPO"
     [[ -d "$wallet_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_WALLET_REPO"
     [[ -d "$cli_repo" ]] || warnings="${warnings:+$warnings; }missing BDK_CLI_REPO"
+    [[ -n "$nigiri_dir" && -d "$nigiri_dir" ]] || warnings="${warnings:+$warnings; }missing NIGIRI_DIR"
     [[ -f "$directory/repro.sh" ]] && has_repro=true
     compgen -G "$directory/[0-9][0-9]-*.sh" >/dev/null 2>&1 && has_step_scripts=true
     if [[ "$has_repro" != true && "$has_step_scripts" != true ]]; then
         warnings="${warnings:+$warnings; }missing repro.sh or numbered scripts"
     fi
+
+    local dep_jq dep_curl dep_git dep_cargo dep_docker dep_nigiri dep_bitcoind dep_bitcoin_cli dep_bc
+    dep_jq="$(_cmd_presence jq)"
+    dep_curl="$(_cmd_presence curl)"
+    dep_git="$(_cmd_presence git)"
+    dep_cargo="$(_cmd_presence cargo)"
+    dep_docker="$(_cmd_presence docker)"
+    dep_nigiri="$(_cmd_presence nigiri)"
+    dep_bitcoind="$(_bitcoind_bin_status bitcoind "${BITCOIND_BIN:-}")"
+    dep_bitcoin_cli="$(_bitcoind_bin_status bitcoin-cli "${BITCOIN_CLI_BIN:-}")"
+    dep_bc="$(_cmd_presence bc)"
 
     if [[ "$OUTPUT_FORMAT" == "json" ]]; then
         require_json_tool || return 1
@@ -406,21 +929,52 @@ cmd_inspect() {
             --arg pr_url "$pr_url" \
             --arg wallet_name "$wallet_name" \
             --arg nigiri_strategy "$nigiri_strategy" \
+            --arg nigiri_dir "$nigiri_dir" \
+            --arg backend "$_DETECTED_BACKEND" \
+            --arg backend_strategy "$_DETECTED_STRATEGY" \
             --arg bdk_repo "$bdk_repo" \
             --arg wallet_repo "$wallet_repo" \
             --arg cli_repo "$cli_repo" \
+            --arg tx_repo "$tx_repo" \
+            --arg rust_bitcoin_repo "$rust_bitcoin_repo" \
+            --arg rust_miniscript_repo "$rust_miniscript_repo" \
+            --arg dep_jq "$dep_jq" \
+            --arg dep_curl "$dep_curl" \
+            --arg dep_git "$dep_git" \
+            --arg dep_cargo "$dep_cargo" \
+            --arg dep_docker "$dep_docker" \
+            --arg dep_nigiri "$dep_nigiri" \
+            --arg dep_bitcoind "$dep_bitcoind" \
+            --arg dep_bitcoin_cli "$dep_bitcoin_cli" \
+            --arg dep_bc "$dep_bc" \
             --arg warnings "$warnings" \
             --argjson manifest_present "$manifest_present" \
             '{schema_version: 1, command: "inspect", repro_dir: $repro_dir,
               toolset_version: $toolset_version,
               manifest: {present: $manifest_present, repository: $repository,
                 pr_number: $pr_number, pr_url: $pr_url, wallet_name: $wallet_name},
-              config: {bdk_repo: $bdk_repo, bdk_wallet_repo: $wallet_repo,
-                bdk_cli_repo: $cli_repo, nigiri_strategy: $nigiri_strategy},
+              config: (
+                {bdk_repo: $bdk_repo, bdk_wallet_repo: $wallet_repo,
+                 bdk_cli_repo: $cli_repo, bdk_tx_repo: $tx_repo,
+                 nigiri_dir: $nigiri_dir, nigiri_strategy: $nigiri_strategy,
+                 backend: $backend, backend_strategy: $backend_strategy}
+                + (if $rust_bitcoin_repo != "" then {rust_bitcoin_repo: $rust_bitcoin_repo} else {} end)
+                + (if $rust_miniscript_repo != "" then {rust_miniscript_repo: $rust_miniscript_repo} else {} end)
+              ),
+              dependencies: {jq: $dep_jq, curl: $dep_curl, git: $dep_git,
+                cargo: $dep_cargo, docker: $dep_docker, nigiri: $dep_nigiri,
+                bitcoind: $dep_bitcoind, bitcoin_cli: $dep_bitcoin_cli, bc: $dep_bc},
               artifacts: {repro_script: ("\($repro_dir)/repro.sh"),
                 review_notes: ("\($repro_dir)/notes"), manifest: ("\($repro_dir)/bdk-test.json")},
               warnings: (if $warnings == "" then [] else ($warnings | split("; ")) end)}'
         return 0
+    fi
+
+    local repro_script_status="missing"
+    if [[ "$has_repro" == true ]]; then
+        repro_script_status="present"
+    elif [[ "$has_step_scripts" == true ]]; then
+        repro_script_status="numbered-scripts"
     fi
 
     cat <<EOF
@@ -435,10 +989,215 @@ bdk-test inspect
   BDK repo:        $bdk_repo
   bdk_wallet repo: $wallet_repo
   bdk-cli repo:    $cli_repo
+  bdk-tx repo:     $tx_repo
+  Nigiri dir:      $nigiri_dir
   Nigiri strategy: $nigiri_strategy
-  repro.sh:        $([[ "$has_repro" == true ]] && echo present || ([[ "$has_step_scripts" == true ]] && echo numbered-scripts || echo missing))
+  Backend:         $_DETECTED_BACKEND ($_DETECTED_STRATEGY)
+  Dependencies:    jq=$dep_jq curl=$dep_curl git=$dep_git cargo=$dep_cargo docker=$dep_docker nigiri=$dep_nigiri bitcoind=$dep_bitcoind
+  repro.sh:        $repro_script_status
   warnings:        ${warnings:-none}
 EOF
+}
+
+# ─────────────────────────────────────────────────────────
+# doctor
+# ─────────────────────────────────────────────────────────
+
+cmd_doctor() {
+    if [[ $# -gt 0 ]]; then
+        echo "Error: unknown option for 'doctor': $1" >&2
+        return 1
+    fi
+
+    local toolset_version="dev"
+    local configured_backend="${BDK_TEST_BACKEND:-auto}"
+    local ready=true
+    local -a issues=()
+    local -a doctor_warnings=()
+
+    _load_toolset_config
+
+    if command -v git &>/dev/null; then
+        toolset_version="$(git -C "$TOOLSET_DIR" describe --tags --always 2>/dev/null || echo dev)"
+    fi
+
+    _detect_backend_readonly
+
+    local dep_bash dep_awk dep_jq dep_curl dep_git dep_cargo
+    local dep_docker dep_nigiri dep_bitcoind dep_bitcoin_cli dep_bdk_cli dep_shellcheck dep_bc
+    dep_bash="$(_cmd_presence bash)"
+    dep_awk="$(_cmd_presence awk)"
+    dep_jq="$(_cmd_presence jq)"
+    dep_curl="$(_cmd_presence curl)"
+    dep_git="$(_cmd_presence git)"
+    dep_cargo="$(_cmd_presence cargo)"
+    dep_docker="$(_cmd_presence docker)"
+    dep_nigiri="$(_cmd_presence nigiri)"
+    dep_bitcoind="$(_bitcoind_bin_status bitcoind "${BITCOIND_BIN:-}")"
+    dep_bitcoin_cli="$(_bitcoind_bin_status bitcoin-cli "${BITCOIN_CLI_BIN:-}")"
+    dep_bdk_cli="$(_cmd_presence bdk-cli)"
+    dep_shellcheck="$(_cmd_presence shellcheck)"
+    dep_bc="$(_cmd_presence bc)"
+
+    local bdk_repo="${BDK_REPO:-}"
+    local wallet_repo="${BDK_WALLET_REPO:-}"
+    local cli_repo="${BDK_CLI_REPO:-}"
+    local tx_repo="${BDK_TX_REPO:-}"
+    local nigiri_dir="${NIGIRI_DIR:-}"
+
+    local bdk_repo_status wallet_repo_status cli_repo_status tx_repo_status nigiri_dir_status
+    bdk_repo_status="$(_dir_presence "$bdk_repo")"
+    wallet_repo_status="$(_dir_presence "$wallet_repo")"
+    cli_repo_status="$(_dir_presence "$cli_repo")"
+    tx_repo_status="$(_dir_presence "$tx_repo")"
+    nigiri_dir_status="$(_dir_presence "$nigiri_dir")"
+
+    # Required core commands
+    [[ "$dep_bash" == "present" ]]  || issues+=("missing required command: bash")
+    [[ "$dep_awk" == "present" ]]   || issues+=("missing required command: awk")
+    [[ "$dep_jq" == "present" ]]    || issues+=("missing required command: jq")
+    [[ "$dep_git" == "present" ]]   || issues+=("missing required command: git")
+    [[ "$dep_cargo" == "present" ]] || issues+=("missing required command: cargo")
+
+    # Regtest backend readiness
+    if [[ "$_DETECTED_STRATEGY" == "invalid" ]]; then
+        issues+=("unknown BDK_TEST_BACKEND='${configured_backend}' (expected: auto, bitcoind, or nigiri)")
+    elif [[ "$_DETECTED_BACKEND" == "unavailable" ]]; then
+        issues+=("no regtest backend available (install bitcoind+bitcoin-cli, run 'source lib.sh && bitcoind_download', or install nigiri/docker)")
+    fi
+
+    # Non-blocking warnings
+    [[ "$dep_curl" == "present" ]] || doctor_warnings+=("missing curl (needed for Nigiri faucet or downloads)")
+    [[ "$bdk_repo_status" == "present" ]] || doctor_warnings+=("missing BDK_REPO ($bdk_repo)")
+    [[ "$wallet_repo_status" == "present" ]] || doctor_warnings+=("missing BDK_WALLET_REPO ($wallet_repo)")
+    [[ "$cli_repo_status" == "present" ]] || doctor_warnings+=("missing BDK_CLI_REPO ($cli_repo)")
+    [[ "$tx_repo_status" == "present" ]] || doctor_warnings+=("missing BDK_TX_REPO ($tx_repo)")
+    if [[ "$_DETECTED_BACKEND" == "nigiri" && "$nigiri_dir_status" != "present" ]]; then
+        doctor_warnings+=("missing NIGIRI_DIR ($nigiri_dir)")
+    fi
+
+    if [[ ${#issues[@]} -gt 0 ]]; then
+        ready=false
+    fi
+
+    if [[ "$OUTPUT_FORMAT" == "json" ]]; then
+        require_json_tool || return 1
+        local issues_json="[]"
+        local warnings_json="[]"
+        if [[ ${#issues[@]} -gt 0 ]]; then
+            issues_json="$(printf '%s\n' "${issues[@]}" | jq -R . | jq -s .)"
+        fi
+        if [[ ${#doctor_warnings[@]} -gt 0 ]]; then
+            warnings_json="$(printf '%s\n' "${doctor_warnings[@]}" | jq -R . | jq -s .)"
+        fi
+
+        jq -n \
+            --arg toolset_version "$toolset_version" \
+            --arg configured_backend "$configured_backend" \
+            --arg selected_backend "$_DETECTED_BACKEND" \
+            --arg backend_strategy "$_DETECTED_STRATEGY" \
+            --arg dep_bash "$dep_bash" \
+            --arg dep_awk "$dep_awk" \
+            --arg dep_jq "$dep_jq" \
+            --arg dep_curl "$dep_curl" \
+            --arg dep_git "$dep_git" \
+            --arg dep_cargo "$dep_cargo" \
+            --arg dep_docker "$dep_docker" \
+            --arg dep_nigiri "$dep_nigiri" \
+            --arg dep_bitcoind "$dep_bitcoind" \
+            --arg dep_bitcoin_cli "$dep_bitcoin_cli" \
+            --arg dep_bdk_cli "$dep_bdk_cli" \
+            --arg dep_shellcheck "$dep_shellcheck" \
+            --arg dep_bc "$dep_bc" \
+            --arg bdk_repo "$bdk_repo" \
+            --arg bdk_repo_status "$bdk_repo_status" \
+            --arg wallet_repo "$wallet_repo" \
+            --arg wallet_repo_status "$wallet_repo_status" \
+            --arg cli_repo "$cli_repo" \
+            --arg cli_repo_status "$cli_repo_status" \
+            --arg tx_repo "$tx_repo" \
+            --arg tx_repo_status "$tx_repo_status" \
+            --arg nigiri_dir "$nigiri_dir" \
+            --arg nigiri_dir_status "$nigiri_dir_status" \
+            --argjson ready "$ready" \
+            --argjson issues "$issues_json" \
+            --argjson warnings "$warnings_json" \
+            '{schema_version: 1, command: "doctor", ready: $ready,
+              toolset_version: $toolset_version,
+              backend: {configured: $configured_backend, selected: $selected_backend, strategy: $backend_strategy},
+              dependencies: {
+                bash: $dep_bash, awk: $dep_awk, jq: $dep_jq, curl: $dep_curl,
+                git: $dep_git, cargo: $dep_cargo, docker: $dep_docker,
+                nigiri: $dep_nigiri, bitcoind: $dep_bitcoind,
+                bitcoin_cli: $dep_bitcoin_cli, bdk_cli: $dep_bdk_cli,
+                shellcheck: $dep_shellcheck, bc: $dep_bc
+              },
+              paths: {
+                bdk_repo: {path: $bdk_repo, status: $bdk_repo_status},
+                bdk_wallet_repo: {path: $wallet_repo, status: $wallet_repo_status},
+                bdk_cli_repo: {path: $cli_repo, status: $cli_repo_status},
+                bdk_tx_repo: {path: $tx_repo, status: $tx_repo_status},
+                nigiri_dir: {path: $nigiri_dir, status: $nigiri_dir_status}
+              },
+              issues: $issues,
+              warnings: $warnings}'
+        if [[ "$ready" == true ]]; then
+            return 0
+        else
+            return 1
+        fi
+    fi
+
+    cat <<EOF
+bdk-test doctor
+  toolset version: $toolset_version
+  ready:           $ready
+  backend:         $_DETECTED_BACKEND (strategy=$_DETECTED_STRATEGY, configured=$configured_backend)
+
+Dependencies:
+  bash:            $dep_bash
+  awk:             $dep_awk
+  jq:              $dep_jq
+  curl:            $dep_curl
+  git:             $dep_git
+  cargo:           $dep_cargo
+  docker:          $dep_docker
+  nigiri:          $dep_nigiri
+  bitcoind:        $dep_bitcoind
+  bitcoin-cli:     $dep_bitcoin_cli
+  bdk-cli:         $dep_bdk_cli
+  shellcheck:      $dep_shellcheck (optional)
+  bc:              $dep_bc (optional)
+
+Paths:
+  BDK_REPO:        $bdk_repo_status ($bdk_repo)
+  BDK_WALLET_REPO: $wallet_repo_status ($wallet_repo)
+  BDK_CLI_REPO:    $cli_repo_status ($cli_repo)
+  BDK_TX_REPO:     $tx_repo_status ($tx_repo)
+  NIGIRI_DIR:      $nigiri_dir_status ($nigiri_dir)
+EOF
+
+    if [[ ${#issues[@]} -gt 0 ]]; then
+        echo ""
+        echo "Issues:"
+        for item in "${issues[@]}"; do
+            echo "  - $item"
+        done
+    fi
+
+    if [[ ${#doctor_warnings[@]} -gt 0 ]]; then
+        echo ""
+        echo "Warnings:"
+        for item in "${doctor_warnings[@]}"; do
+            echo "  - $item"
+        done
+    fi
+
+    if [[ "$ready" == true ]]; then
+        return 0
+    else
+        return 1
+    fi
 }
 
 # ─────────────────────────────────────────────────────────
@@ -446,22 +1205,46 @@ EOF
 # ─────────────────────────────────────────────────────────
 
 cmd_lint() {
+    local strict=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --strict) strict=true; shift ;;
+            *)
+                echo "Error: unknown option for 'lint': $1" >&2
+                return 1
+                ;;
+        esac
+    done
+
     if [[ "$OUTPUT_FORMAT" == "json" ]]; then
         local output
         local rc
+        local -a lint_args=()
+        [[ "$strict" == true ]] && lint_args+=(--strict)
         set +e
-        output="$(OUTPUT_FORMAT=text cmd_lint 2>&1)"
+        output="$(OUTPUT_FORMAT=text cmd_lint "${lint_args[@]}" 2>&1)"
         rc=$?
         set -e
+        local errors_count warnings_count
+        errors_count="$(grep -c '^  FAIL:' <<<"$output" || true)"
+        warnings_count="$(grep -c '^  WARN:' <<<"$output" || true)"
         require_json_tool || return 1
-        jq -n --arg output "$output" --argjson exit_code "$rc" \
-            '{schema_version: 1, command: "lint", status: (if $exit_code == 0 then "passed" else "failed" end), exit_code: $exit_code, output: $output}'
+        jq -n \
+            --arg output "$output" \
+            --argjson exit_code "$rc" \
+            --argjson errors "$errors_count" \
+            --argjson warnings "$warnings_count" \
+            '{schema_version: 1, command: "lint",
+              status: (if $exit_code == 0 then "passed" else "failed" end),
+              exit_code: $exit_code, errors: $errors, warnings: $warnings,
+              output: $output}'
         return "$rc"
     fi
 
     echo "Linting..."
 
-    local errors=0
+    local error_count=0
+    local warn_count=0
 
     # bash -n on all .sh files
     for f in *.sh; do
@@ -471,21 +1254,21 @@ cmd_lint() {
         if ! bash -n "$f" 2>/dev/null; then
             echo "  FAIL: ${f} has syntax errors"
             bash -n "$f"
-            errors=$((errors + 1))
+            error_count=$((error_count + 1))
         else
             echo "  PASS: ${f} (syntax OK)"
         fi
     done
 
-    # Check for repro.sh structure
+    # Check for repro.sh structure (warnings, not hard errors unless --strict)
     if [[ -f "repro.sh" ]]; then
         if ! grep -q "source.*lib\.sh" "repro.sh"; then
             echo "  WARN: repro.sh does not appear to source lib.sh"
-            errors=$((errors + 1))
+            warn_count=$((warn_count + 1))
         fi
         if ! grep -q "run_test" "repro.sh"; then
             echo "  WARN: repro.sh does not define run_test()"
-            errors=$((errors + 1))
+            warn_count=$((warn_count + 1))
         fi
     fi
 
@@ -496,15 +1279,20 @@ cmd_lint() {
         fi
         if grep -q "nigiri push" "$f" 2>/dev/null; then
             echo "  WARN: ${f} contains 'nigiri push' — this mines blocks and may invalidate mempool tests"
-            errors=$((errors + 1))
+            warn_count=$((warn_count + 1))
         fi
     done
 
-    if [[ $errors -eq 0 ]]; then
-        echo "Lint passed with no errors."
+    if [[ $error_count -gt 0 ]]; then
+        echo "Lint failed: ${error_count} error(s), ${warn_count} warning(s)."
+        return 1
+    elif [[ "$strict" == true && $warn_count -gt 0 ]]; then
+        echo "Lint failed (--strict): ${error_count} error(s), ${warn_count} warning(s)."
+        return 1
+    elif [[ $warn_count -gt 0 ]]; then
+        echo "Lint passed with ${warn_count} warning(s)."
     else
-        echo "Lint found ${errors} issue(s)."
-        exit 1
+        echo "Lint passed with no errors."
     fi
 }
 
@@ -514,10 +1302,17 @@ cmd_lint() {
 
 cmd_clean() {
     local purge=""
-    if [[ "${1:-}" == "--purge" ]]; then
-        purge="--purge"
-    fi
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --purge) purge="--purge"; shift ;;
+            *)
+                echo "Error: unknown option for 'clean': $1" >&2
+                return 1
+                ;;
+        esac
+    done
 
+    # shellcheck source=lib.sh
     source "$TOOLSET_DIR/lib.sh"
     nigiri_down "$purge"
 
@@ -538,6 +1333,12 @@ cmd_clean() {
 # ─────────────────────────────────────────────────────────
 
 cmd_status() {
+    if [[ $# -gt 0 ]]; then
+        echo "Error: unknown option for 'status': $1" >&2
+        return 1
+    fi
+
+    # shellcheck source=lib.sh
     source "$TOOLSET_DIR/lib.sh"
 
     echo "════════════════════════════════════════"
@@ -555,16 +1356,19 @@ cmd_status() {
     fi
     echo ""
 
-    # Nigiri
-    echo "── Nigiri ──"
-    _nigiri_detect_strategy
-    info "Strategy: ${_NIGIRI_STRATEGY}"
-    if nigiri_rpc getblockchaininfo &>/dev/null; then
-        local info
-        info="$(nigiri_rpc getblockchaininfo 2>/dev/null)"
+    # Regtest backend
+    echo "── Backend ──"
+    _backend_detect
+    info "Backend:  ${_BACKEND}"
+    info "Strategy: ${_BACKEND_STRATEGY}"
+    if [[ "$_BACKEND" == "unavailable" ]]; then
+        echo -e "  Status:  ${_COLOR_YELLOW}unavailable${_COLOR_RESET} (install bitcoind+bitcoin-cli, run 'source lib.sh && bitcoind_download', or install nigiri/docker)"
+    elif nigiri_rpc getblockchaininfo &>/dev/null; then
+        local rpc_info
+        rpc_info="$(nigiri_rpc getblockchaininfo 2>/dev/null)"
         local blocks chain
-        blocks="$(echo "$info" | jq -r '.blocks // "?"')"
-        chain="$(echo "$info" | jq -r '.chain // "?"')"
+        blocks="$(echo "$rpc_info" | jq -r '.blocks // "?"')"
+        chain="$(echo "$rpc_info" | jq -r '.chain // "?"')"
         echo -e "  Status:  ${_COLOR_GREEN}running${_COLOR_RESET} (${chain}, height ${blocks})"
     else
         echo -e "  Status:  ${_COLOR_RED}not running${_COLOR_RESET}"
@@ -591,7 +1395,7 @@ cmd_status() {
     if [[ -n "$(load_state 'DESCRIPTOR')" ]]; then
         echo -e "  Status:  ${_COLOR_GREEN}initialized${_COLOR_RESET}"
         info "Name:    ${WALLET_NAME:-?}"
-        if [[ -n "$BDK_BIN" ]] && [[ -x "$BDK_BIN" || $(command -v "$BDK_BIN" 2>/dev/null) ]]; then
+        if [[ -n "${BDK_BIN:-}" ]] && { [[ -x "$BDK_BIN" ]] || command -v "$BDK_BIN" &>/dev/null; }; then
             local balance
             balance="$(bdk_cli wallet --wallet "${WALLET_NAME:-?}" balance 2>/dev/null || echo '{}')"
             local conf
@@ -626,11 +1430,19 @@ main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --repro-dir)
-                REPRO_DIR="${2:-}"
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --repro-dir requires a directory path" >&2
+                    return 1
+                fi
+                REPRO_DIR="$2"
                 shift 2
                 ;;
             --format)
-                OUTPUT_FORMAT="${2:-text}"
+                if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                    echo "Error: --format requires text or json" >&2
+                    return 1
+                fi
+                OUTPUT_FORMAT="$2"
                 shift 2
                 ;;
             *)
@@ -646,7 +1458,7 @@ main() {
         echo "Error: format must be text or json" >&2
         return 1
     fi
-    if [[ -n "$REPRO_DIR" && "$cmd" != "new" && "$cmd" != "version" && "$cmd" != "help" && "$cmd" != "--help" && "$cmd" != "-h" ]]; then
+    if [[ -n "$REPRO_DIR" && "$cmd" != "new" && "$cmd" != "doctor" && "$cmd" != "checkout" && "$cmd" != "version" && "$cmd" != "help" && "$cmd" != "--help" && "$cmd" != "-h" ]]; then
         if [[ ! -d "$REPRO_DIR" ]]; then
             echo "Error: repro directory does not exist: $REPRO_DIR" >&2
             return 1
@@ -659,17 +1471,23 @@ main() {
         new)
             cmd_new "$@"
             ;;
+        checkout)
+            cmd_checkout "$@"
+            ;;
         run)
             cmd_run "$@"
             ;;
         lint)
-            cmd_lint
+            cmd_lint "$@"
             ;;
         clean)
             cmd_clean "$@"
             ;;
         status)
-            cmd_status
+            cmd_status "$@"
+            ;;
+        doctor)
+            cmd_doctor "$@"
             ;;
         version|--version|-v)
             cmd_version

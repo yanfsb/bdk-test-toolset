@@ -5,7 +5,23 @@
 
 set -euo pipefail
 
-TOOLSET="${BDK_TOOLSET_DIR:-$(cd "$(dirname "$0")/../bdk-test-toolset" && pwd)}"
+# Resolve toolset directory (explicit env var, sibling layout, or repros/ layout)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TOOLSET=""
+for _candidate in \
+    "${BDK_TOOLSET_DIR:-}" \
+    "$SCRIPT_DIR/../bdk-test-toolset" \
+    "$SCRIPT_DIR/../../bdk-test-toolset"; do
+    if [[ -n "$_candidate" && -f "$_candidate/lib.sh" ]]; then
+        TOOLSET="$(cd "$_candidate" && pwd)"
+        break
+    fi
+done
+if [[ -z "$TOOLSET" ]]; then
+    echo "Error: could not locate bdk-test-toolset/lib.sh. Set BDK_TOOLSET_DIR." >&2
+    exit 1
+fi
+# shellcheck source=/dev/null
 source "$TOOLSET/lib.sh"
 
 run_test() {

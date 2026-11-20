@@ -1,10 +1,10 @@
-# Review tracing — bdk_wallet PR #{{PR_NUMBER}}
+# Review tracing — {{REPO}} PR #{{PR_NUMBER}}
 
 Documento interno. Análise e contexto aqui. Comentários prontos para GitHub em `pr-{{PR_NUMBER}}-comments.md`.
 
 ## Identificação
 
-- PR: https://github.com/bitcoindevkit/bdk_wallet/pull/{{PR_NUMBER}}
+- PR: https://github.com/bitcoindevkit/{{REPO}}/pull/{{PR_NUMBER}}
 - Issue:
 - Branch do autor:
 - Commit revisado:
@@ -57,6 +57,9 @@ Documento interno. Análise e contexto aqui. Comentários prontos para GitHub em
 
 ## Validação executada
 
+- Run report: `.bdk-test/run.json`
+- Backend usado: (ex.: `bitcoind` | `nigiri`)
+
 ### Unitário (head submetido)
 
 ```
@@ -69,11 +72,13 @@ Documento interno. Análise e contexto aqui. Comentários prontos para GitHub em
 (comandos e resultados)
 ```
 
-### Regtest com bdk-cli e Nigiri
+### Regtest (bitcoind / Nigiri e bdk-cli)
 
-(Ambiente, resultados, txids, fees, mempool state)
+(Ambiente, backend, resultados, txids, fees, mempool state)
 
 ## Handoff / publicação
+
+> **Nota para agentes:** nunca publique no GitHub nem preencha links de publicação abaixo; deixe esta seção em branco para o revisor humano.
 
 (Preencher após publicar no GitHub — links dos comentários postados)
 
@@ -84,7 +89,7 @@ Documento interno. Análise e contexto aqui. Comentários prontos para GitHub em
 
 ## Estado local após a revisão
 
-### bdk_wallet
+### {{REPO}}
 - Branch:
 - Estado:
 
@@ -92,7 +97,7 @@ Documento interno. Análise e contexto aqui. Comentários prontos para GitHub em
 - Branch:
 - Mudanças locais:
 
-### Docker/Nigiri
+### Backend regtest (bitcoind / Docker / Nigiri)
 
 ## Conclusão interna
 

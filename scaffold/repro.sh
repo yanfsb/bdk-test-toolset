@@ -3,13 +3,28 @@
 # Reproduction test for BDK PR #{{PR_NAME}}
 #
 # This script sources the bdk-test-toolset library and only contains
-# the logic specific to this PR. All common operations (nigiri, wallet,
-# bdk-cli build, assertions) come from lib.sh.
+# the logic specific to this PR. All common operations (regtest backend,
+# wallet, bdk-cli build, assertions) come from lib.sh.
 
 set -euo pipefail
 
-# Resolve toolset directory
-TOOLSET="${BDK_TOOLSET_DIR:-$(cd "$(dirname "$0")/../bdk-test-toolset" && pwd)}"
+# Resolve toolset directory (explicit env var, sibling layout, or repros/ layout)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TOOLSET=""
+for _candidate in \
+    "${BDK_TOOLSET_DIR:-}" \
+    "$SCRIPT_DIR/../bdk-test-toolset" \
+    "$SCRIPT_DIR/../../bdk-test-toolset"; do
+    if [[ -n "$_candidate" && -f "$_candidate/lib.sh" ]]; then
+        TOOLSET="$(cd "$_candidate" && pwd)"
+        break
+    fi
+done
+if [[ -z "$TOOLSET" ]]; then
+    echo "Error: could not locate bdk-test-toolset/lib.sh. Set BDK_TOOLSET_DIR." >&2
+    exit 1
+fi
+# shellcheck source=/dev/null
 source "$TOOLSET/lib.sh"
 
 # ─────────────────────────────────────────────────────────
@@ -19,6 +34,12 @@ source "$TOOLSET/lib.sh"
 # Wallet name for this repro
 WALLET_NAME="pr{{PR_NAME}}"
 
+# Regtest backend: auto | bitcoind | nigiri
+#   auto     — auto-detect available backend
+#   bitcoind — run local regtest bitcoind (no Docker required)
+#   nigiri   — use Nigiri / Docker
+# BDK_TEST_BACKEND="${BDK_TEST_BACKEND:-bitcoind}"
+
 # bdk-cli mode: source | release | binary
 #   source  — build from local checkout with patch override
 #   release — install from crates.io (to demonstrate bugs on released code)
@@ -26,18 +47,18 @@ WALLET_NAME="pr{{PR_NAME}}"
 BDK_CLI_MODE="${BDK_CLI_MODE:-source}"
 
 # Override these if testing with forks or specific branches:
-# BDK_WALLET_REPO="$HOME/www/btc/bdk-repos/bdk_wallet"
-# BDK_CLI_REPO="$HOME/www/btc/bdk-repos/bdk-cli"
-# BDK_CLI_VERSION="X.Y.Z"    # for release mode
+# BDK_WALLET_REPO="/path/to/bdk_wallet"
+# BDK_CLI_REPO="/path/to/bdk-cli"
+# BDK_CLI_VERSION="4.0.0"    # for release mode
 
 # ─────────────────────────────────────────────────────────
 # Test logic
 # ─────────────────────────────────────────────────────────
 
 run_test() {
-    # 1. Start infrastructure
+    # 1. Start infrastructure (supports bitcoind and nigiri via BDK_TEST_BACKEND)
     step "Setup infrastructure"
-    require_command jq curl docker
+    require_command jq
     nigiri_up
 
     # 2. Ensure bdk-cli is available
