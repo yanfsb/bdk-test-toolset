@@ -16,10 +16,38 @@
 # Path to bdk-cli checkout
 # BDK_CLI_REPO="${BDK_CLI_REPO:-/path/to/bdk-cli}"
 
+# Path to bdk-tx checkout (experimental transaction builder workspace)
+# BDK_TX_REPO="${BDK_TX_REPO:-/path/to/bdk-tx}"
+
+# Optional sibling repositories (empty by default; set when testing upstream patches)
+# RUST_BITCOIN_REPO="${RUST_BITCOIN_REPO:-/path/to/rust-bitcoin}"
+# RUST_MINISCRIPT_REPO="${RUST_MINISCRIPT_REPO:-/path/to/rust-miniscript}"
+
 # Nigiri installation directory
 # macOS default: "$HOME/Library/Application Support/Nigiri"
-# Linux default: "$HOME/.nigiri"
+# Linux default: "${XDG_DATA_HOME:-$HOME/.local/share}/nigiri" (if docker-compose.yml exists), else "$HOME/.nigiri"
 # NIGIRI_DIR="${NIGIRI_DIR:-$HOME/.nigiri}"
+
+# Regtest backend selection: auto | bitcoind | nigiri
+#   auto     - nigiri CLI -> docker compose (with NIGIRI_DIR) -> bitcoind -> raw docker
+#   bitcoind - managed local bitcoind + bitcoin-cli (Docker-free)
+#   nigiri   - nigiri CLI / docker compose / raw docker
+# BDK_TEST_BACKEND="${BDK_TEST_BACKEND:-auto}"
+
+# Optional explicit paths for bitcoind / bitcoin-cli binaries
+# (auto-discovered from PATH or $BDK_TEST_CACHE_DIR/bitcoin/bin when unset)
+# BITCOIND_BIN="${BITCOIND_BIN:-}"
+# BITCOIN_CLI_BIN="${BITCOIN_CLI_BIN:-}"
+
+# Optional datadir override for managed bitcoind (defaults to $PWD/.data/bitcoind)
+# BITCOIND_DATADIR="${BITCOIND_DATADIR:-}"
+
+# Managed bitcoind P2P port and miner wallet name
+# BITCOIND_P2P_PORT="${BITCOIND_P2P_PORT:-18444}"
+# BITCOIND_MINER_WALLET="${BITCOIND_MINER_WALLET:-bdk_test_miner}"
+
+# Cache directory for optional downloaded binaries (e.g., bitcoind_download)
+# BDK_TEST_CACHE_DIR="${BDK_TEST_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bdk-test-toolset}"
 
 # Bitcoin Core RPC credentials (regtest defaults)
 # RPC_USER="${RPC_USER:-admin1}"
