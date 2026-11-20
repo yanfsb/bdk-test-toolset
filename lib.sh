@@ -121,7 +121,7 @@ _backend_detect() {
                 _NIGIRI_STRATEGY="$nigiri_strat"
             fi
             ;;
-        auto|*)
+        auto)
             if [[ "$nigiri_strat" == "cli" || "$nigiri_strat" == "compose" ]]; then
                 _BACKEND="nigiri"
                 _BACKEND_STRATEGY="$nigiri_strat"
@@ -136,6 +136,11 @@ _backend_detect() {
                 _NIGIRI_STRATEGY="docker"
             fi
             ;;
+        *)
+            _BACKEND="unavailable"
+            _BACKEND_STRATEGY="invalid"
+            _NIGIRI_STRATEGY="unavailable"
+            ;;
     esac
 
     _BACKEND_CACHE_KEY="$cache_key"
@@ -144,6 +149,9 @@ _backend_detect() {
 
 _backend_require() {
     _backend_detect
+    if [[ "$_BACKEND_STRATEGY" == "invalid" ]]; then
+        fail "Unknown BDK_TEST_BACKEND='${BDK_TEST_BACKEND:-}'. Use 'auto', 'bitcoind', or 'nigiri'."
+    fi
     if [[ "$_BACKEND" == "unavailable" ]]; then
         fail "No regtest backend available (BDK_TEST_BACKEND=${BDK_TEST_BACKEND:-auto}). Install bitcoind+bitcoin-cli (or run bitcoind_download), nigiri CLI, or Docker."
     fi
@@ -810,8 +818,12 @@ nigiri_up() {
             docker compose --project-directory "$NIGIRI_DIR" --file "$NIGIRI_DIR/docker-compose.yml" up -d "${service_args[@]}"
             ;;
         docker)
-            log "Starting nigiri via raw docker..."
-            warn "Raw docker mode — ensure bitcoin container is running"
+            local existing_container
+            existing_container="$(_discover_docker_bitcoin_container || true)"
+            if [[ -z "$existing_container" ]]; then
+                fail "Raw docker mode cannot start services (no docker-compose.yml in '${NIGIRI_DIR:-}' and no running bitcoin container found). Start a container, set NIGIRI_DIR/NIGIRI_BITCOIN_CONTAINER, or use BDK_TEST_BACKEND=bitcoind."
+            fi
+            log "Using running bitcoin container: ${existing_container}"
             ;;
     esac
 
@@ -1121,8 +1133,16 @@ bdk_cli_build_source() {
     local patch_file=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --patch) patch_file="$2"; shift 2 ;;
-            *) shift ;;
+            --patch)
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                    fail "--patch requires a patch file path"
+                fi
+                patch_file="$2"
+                shift 2
+                ;;
+            *)
+                fail "Unknown option for bdk_cli_build_source: $1"
+                ;;
         esac
     done
 

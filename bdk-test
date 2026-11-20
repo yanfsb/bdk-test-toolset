@@ -815,7 +815,7 @@ _detect_backend_readonly() {
                 _DETECTED_STRATEGY="$_DETECTED_NIGIRI_STRATEGY"
             fi
             ;;
-        *)
+        auto)
             if [[ "$_DETECTED_NIGIRI_STRATEGY" == "cli" || "$_DETECTED_NIGIRI_STRATEGY" == "compose" ]]; then
                 _DETECTED_BACKEND="nigiri"
                 _DETECTED_STRATEGY="$_DETECTED_NIGIRI_STRATEGY"
@@ -826,6 +826,10 @@ _detect_backend_readonly() {
                 _DETECTED_BACKEND="nigiri"
                 _DETECTED_STRATEGY="docker"
             fi
+            ;;
+        *)
+            _DETECTED_BACKEND="unavailable"
+            _DETECTED_STRATEGY="invalid"
             ;;
     esac
 }
@@ -1056,7 +1060,9 @@ cmd_doctor() {
     [[ "$dep_cargo" == "present" ]] || issues+=("missing required command: cargo")
 
     # Regtest backend readiness
-    if [[ "$_DETECTED_BACKEND" == "unavailable" ]]; then
+    if [[ "$_DETECTED_STRATEGY" == "invalid" ]]; then
+        issues+=("unknown BDK_TEST_BACKEND='${configured_backend}' (expected: auto, bitcoind, or nigiri)")
+    elif [[ "$_DETECTED_BACKEND" == "unavailable" ]]; then
         issues+=("no regtest backend available (install bitcoind+bitcoin-cli, run 'source lib.sh && bitcoind_download', or install nigiri/docker)")
     fi
 

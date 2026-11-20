@@ -453,6 +453,18 @@ test_backend_detect_nonfatal_and_bitcoind() {
         red "_backend_detect cached bitcoind case: got '${res_cached}'"
     fi
 
+    if ( export BDK_TEST_BACKEND="foobar"; source "$TOOLSET_DIR/lib.sh" 2>/dev/null; _backend_require ) >/dev/null 2>&1; then
+        red "_backend_require should reject unknown BDK_TEST_BACKEND"
+    else
+        green "_backend_require rejects unknown BDK_TEST_BACKEND"
+    fi
+
+    if expect_fail bdk_cli_build_source --bogus-flag; then
+        green "bdk_cli_build_source rejects unknown options"
+    else
+        red "bdk_cli_build_source should reject unknown options"
+    fi
+
     rm -rf "$tmp_env"
 }
 

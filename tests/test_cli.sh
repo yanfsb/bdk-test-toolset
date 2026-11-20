@@ -219,7 +219,17 @@ jq -e '
     .paths.bdk_wallet_repo.status == "missing" and
     (.issues | map(contains("bitcoind_download")) | any)
 ' "$DOCTOR_JSON" >/dev/null || fail "doctor JSON reports missing dependencies, repos, and bitcoind_download hint"
-pass "doctor reports missing dependencies cleanly without crashing"
+
+# Unknown BDK_TEST_BACKEND is flagged as invalid (never silently treated as auto)
+BAD_BACKEND_JSON="$TMP_DIR/doctor-bad-backend.json"
+set +e
+BDK_TEST_BACKEND=foobar "$CLI" doctor --format json > "$BAD_BACKEND_JSON"
+BAD_BACKEND_RC=$?
+set -e
+[[ "$BAD_BACKEND_RC" -eq 1 ]] || fail "doctor exits non-zero for unknown BDK_TEST_BACKEND"
+jq -e '.ready == false and .backend.strategy == "invalid" and (.issues | map(contains("foobar")) | any)' "$BAD_BACKEND_JSON" >/dev/null \
+    || fail "doctor flags unknown BDK_TEST_BACKEND explicitly"
+pass "doctor reports missing dependencies and invalid BDK_TEST_BACKEND cleanly without crashing"
 
 # Status exits 0 without Docker/Nigiri (reports unavailable or bitcoind without crash)
 STATUS_OUT="$(PATH="$EMPTY_BIN" BDK_TEST_CACHE_DIR="$TMP_DIR/empty-cache" NO_COLOR=1 "$CLI" status)"
