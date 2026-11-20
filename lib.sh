@@ -585,8 +585,8 @@ bdk_cli_ensure() {
         return 0
     fi
 
+    # shellcheck disable=SC2119
     case "$mode" in
-        # shellcheck disable=SC2119
         source) bdk_cli_build_source ;;
         release) bdk_cli_install_release "${BDK_CLI_VERSION:-}" ;;
         binary)
