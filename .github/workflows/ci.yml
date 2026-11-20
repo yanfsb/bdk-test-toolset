@@ -38,7 +38,7 @@ jobs:
       - name: Run library self-tests (without bc)
         run: |
           NO_BC_BIN="$(mktemp -d)"
-          for tool in bash env awk sed grep head tr rm mkdir mktemp cat printf date git jq curl sleep dirname basename cp mv chmod touch ln; do
+          for tool in bash env awk sed grep head tr rm mkdir mktemp cat printf date git jq curl sleep dirname basename cp mv chmod touch ln readlink; do
             if p="$(command -v "$tool" 2>/dev/null)"; then
               ln -sf "$p" "$NO_BC_BIN/$tool"
             fi

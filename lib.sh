@@ -295,7 +295,7 @@ sats_to_btc() {
 
 _canonical_file_path() {
     local target="${1:?path is required}"
-    while [[ -L "$target" ]]; do
+    while [[ -L "$target" ]] && command -v readlink &>/dev/null; do
         local link_dir link_target
         link_dir="$(cd "$(dirname "$target")" && pwd -P)"
         link_target="$(readlink "$target")"
