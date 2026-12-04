@@ -103,9 +103,11 @@ bdk-test doctor --format json                       # Structured environment dia
 bdk-test inspect --format json                      # Inspect metadata for agents/CI
 bdk-test checkout --repo bdk_wallet --pr 500 --worktree /tmp/wt-pr500
                                                     # Opt-in detached worktree for a PR (non-destructive)
-bdk-test --repro-dir ../bdk-pr500-repro run --report .bdk-test/run.json
-bdk-test lint                                       # Validate script structure
-bdk-test lint --format json                         # Structured lint result
+bdk-test --repro-dir ../bdk-pr500-repro run --report ../bdk-pr500-repro/.bdk-test/run.json
+bdk-test lint [--strict]                            # Validate script structure
+bdk-test lint --strict --format json                # Structured strict lint result
+bdk-test verify [--require-run-report]              # Deterministic review gate (manifest, lint, notes, ai_slop, run.json)
+bdk-test verify --require-run-report --format json  # Structured verify result
 bdk-test clean                                      # Stop regtest backend (bitcoind or nigiri)
 bdk-test clean --purge                              # Stop backend + wipe data and state.env
 bdk-test status                                     # Show current state
