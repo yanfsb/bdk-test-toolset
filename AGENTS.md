@@ -36,7 +36,10 @@ cd ../repros/bdk-pr500-repro && ../../bdk-test-toolset/bdk-test run --report .bd
 ../../bdk-test-toolset/bdk-test --repro-dir "$PWD" inspect --format json
 
 # Lint (bash -n on all .sh files + structural checks)
-cd ../repros/bdk-pr500-repro && ../../bdk-test-toolset/bdk-test lint
+cd ../repros/bdk-pr500-repro && ../../bdk-test-toolset/bdk-test lint --strict
+
+# Verify review artifacts (manifest, lint --strict, notes, ai_slop, run.json)
+../../bdk-test-toolset/bdk-test --repro-dir "$PWD" verify --require-run-report --format json
 ```
 
 ## Critical gotchas

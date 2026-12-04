@@ -13,6 +13,7 @@ Documento interno. Análise e contexto aqui. Comentários prontos para GitHub em
 - Commit local integrado:
 - Milestone:
 - Labels:
+- AI slop: none
 - Resultado:
 
 ## Perguntas da review
@@ -35,6 +36,20 @@ Documento interno. Análise e contexto aqui. Comentários prontos para GitHub em
 **Referência:** `src/arquivo.rs:linha`
 
 (Descrição do finding, evidência, conclusão)
+
+## Code & style (BDK conventions)
+
+- Idiomatic Rust / error handling (`Result` + `?`, no production `unwrap`/`expect`, focused functions):
+- Public API & docs (rustdoc, intra-doc links `[`Foo`]`, `# Errors` / `# Implementation Details`, minimal visibility):
+- Feature gates & portability (`no_std`, `std`, optional backends like `rusqlite`/`file_store`):
+- Test style & determinism (no timing sleeps when barriers/hooks/handlers work, clear failure messages):
+- PR hygiene (changelog notice, `Fixes #N` vs `Addresses #N`, commit scope):
+
+## AI-slop signal
+
+- **Rating:** `none` | `low` | `medium` | `high` (must match `AI slop:` above and optional `bdk-test.json` `"ai_slop"`).
+- **Observed indicators:** (padded/boilerplate prose, tests that pass vacuously or don't test the bug, over-engineered abstractions, redundant comments restating code, ungrounded claims vs diff, or "none observed").
+- **Note:** Never accuse an author of using AI in upstream comments; translate any issues into concrete code/style feedback.
 
 ## Avaliação do approach
 

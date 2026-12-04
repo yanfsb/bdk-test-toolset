@@ -218,7 +218,7 @@ Usage: bdk-test [global-options] <command> [args...]
 
 Global options:
   --repro-dir <path>  Run against an explicit repro directory
-  --format <format>   text (default) or json for inspect/lint/doctor/checkout
+  --format <format>   text (default) or json for inspect/lint/verify/doctor/checkout
 
 Commands:
   new <number>        Scaffold a PR repro as bdk-pr<number>-repro
@@ -232,6 +232,8 @@ Commands:
   run --report <path> Write a machine-readable run report (schema v2)
   run --log <path>    Tee script output to a log file
   lint [--strict]     Validate scripts (bash -n + structural checks)
+  verify [--require-run-report]
+                      Deterministic review gate (manifest, lint --strict, notes, ai_slop, run.json)
   clean               Stop regtest backend services
   clean --purge       Stop services + remove .data/ and state.env
   status              Show current state (backend, wallet, state)
@@ -851,6 +853,7 @@ cmd_inspect() {
     local pr_number=""
     local pr_url=""
     local wallet_name=""
+    local ai_slop=""
     local toolset_version="dev"
     local nigiri_strategy="unavailable"
     local nigiri_dir=""
@@ -888,6 +891,7 @@ cmd_inspect() {
         pr_number="$(jq -r '.pr_number // ""' "$manifest")"
         pr_url="$(jq -r '.pr_url // ""' "$manifest")"
         wallet_name="$(jq -r '.wallet_name // ""' "$manifest")"
+        ai_slop="$(jq -r '.ai_slop // ""' "$manifest")"
     else
         warnings="missing bdk-test.json"
     fi
@@ -928,6 +932,7 @@ cmd_inspect() {
             --arg pr_number "$pr_number" \
             --arg pr_url "$pr_url" \
             --arg wallet_name "$wallet_name" \
+            --arg ai_slop "$ai_slop" \
             --arg nigiri_strategy "$nigiri_strategy" \
             --arg nigiri_dir "$nigiri_dir" \
             --arg backend "$_DETECTED_BACKEND" \
@@ -951,8 +956,11 @@ cmd_inspect() {
             --argjson manifest_present "$manifest_present" \
             '{schema_version: 1, command: "inspect", repro_dir: $repro_dir,
               toolset_version: $toolset_version,
-              manifest: {present: $manifest_present, repository: $repository,
-                pr_number: $pr_number, pr_url: $pr_url, wallet_name: $wallet_name},
+              manifest: (
+                {present: $manifest_present, repository: $repository,
+                 pr_number: $pr_number, pr_url: $pr_url, wallet_name: $wallet_name}
+                + (if $ai_slop != "" then {ai_slop: $ai_slop} else {} end)
+              ),
               config: (
                 {bdk_repo: $bdk_repo, bdk_wallet_repo: $wallet_repo,
                  bdk_cli_repo: $cli_repo, bdk_tx_repo: $tx_repo,
@@ -986,6 +994,7 @@ bdk-test inspect
   PR:              ${pr_number:-unknown}
   PR URL:          ${pr_url:-unknown}
   wallet:          ${wallet_name:-unknown}
+  AI slop:         ${ai_slop:-unset}
   BDK repo:        $bdk_repo
   bdk_wallet repo: $wallet_repo
   bdk-cli repo:    $cli_repo
@@ -1297,6 +1306,190 @@ cmd_lint() {
 }
 
 # ─────────────────────────────────────────────────────────
+# verify
+# ─────────────────────────────────────────────────────────
+
+_is_valid_ai_slop() {
+    case "${1:-}" in
+        none|low|medium|high) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_extract_review_ai_slop() {
+    local review_file="$1"
+    local line val
+    line="$(grep -iE '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?(ai[ _-]?slop)(\*\*)?[[:space:]]*:' "$review_file" | head -n 1 || true)"
+    if [[ -z "$line" ]]; then
+        return 0
+    fi
+    val="${line#*:}"
+    val="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]' | sed -E 's/[`*[:space:]]+//g; s/[^a-z].*$//')"
+    printf '%s' "$val"
+}
+
+cmd_verify() {
+    local require_run_report=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --require-run-report) require_run_report=true; shift ;;
+            *)
+                echo "Error: unknown option for 'verify': $1" >&2
+                return 1
+                ;;
+        esac
+    done
+
+    if [[ "$OUTPUT_FORMAT" == "json" ]]; then
+        local output rc errors_count ai_slop_val
+        local -a verify_args=()
+        [[ "$require_run_report" == true ]] && verify_args+=(--require-run-report)
+        set +e
+        output="$(OUTPUT_FORMAT=text cmd_verify "${verify_args[@]}" 2>&1)"
+        rc=$?
+        set -e
+        errors_count="$(grep -c '^  FAIL:' <<<"$output" || true)"
+        ai_slop_val="$(sed -n 's/^  PASS: ai_slop=\([a-z]*\).*/\1/p' <<<"$output" | head -n 1 || true)"
+        require_json_tool || return 1
+        jq -n \
+            --arg output "$output" \
+            --arg ai_slop "$ai_slop_val" \
+            --argjson exit_code "$rc" \
+            --argjson errors "$errors_count" \
+            '{schema_version: 1, command: "verify",
+              status: (if $exit_code == 0 then "passed" else "failed" end),
+              exit_code: $exit_code, errors: $errors,
+              ai_slop: (if $ai_slop == "" then null else $ai_slop end),
+              output: $output}'
+        return "$rc"
+    fi
+
+    echo "Verifying review artifacts..."
+    local error_count=0
+    local manifest="bdk-test.json"
+    local repository=""
+    local pr_number=""
+    local manifest_ai_slop=""
+
+    # 1. Manifest check
+    if [[ ! -f "$manifest" ]]; then
+        echo "  FAIL: missing bdk-test.json"
+        error_count=$((error_count + 1))
+    else
+        if ! require_json_tool 2>/dev/null; then
+            echo "  FAIL: jq is required for verify"
+            error_count=$((error_count + 1))
+        elif ! jq -e . "$manifest" >/dev/null 2>&1; then
+            echo "  FAIL: bdk-test.json is not valid JSON"
+            error_count=$((error_count + 1))
+        else
+            repository="$(jq -r '.repository // ""' "$manifest")"
+            pr_number="$(jq -r '.pr_number // ""' "$manifest")"
+            manifest_ai_slop="$(jq -r '.ai_slop // ""' "$manifest")"
+            if [[ -z "$repository" || -z "$pr_number" ]]; then
+                echo "  FAIL: bdk-test.json must define non-empty repository and pr_number"
+                error_count=$((error_count + 1))
+            else
+                echo "  PASS: bdk-test.json (${repository} PR #${pr_number})"
+            fi
+            if [[ -n "$manifest_ai_slop" ]] && ! _is_valid_ai_slop "$manifest_ai_slop"; then
+                echo "  FAIL: bdk-test.json ai_slop must be one of none|low|medium|high (got '${manifest_ai_slop}')"
+                error_count=$((error_count + 1))
+            fi
+        fi
+    fi
+
+    # 2. Strict lint check
+    local lint_out lint_rc
+    set +e
+    lint_out="$(OUTPUT_FORMAT=text cmd_lint --strict 2>&1)"
+    lint_rc=$?
+    set -e
+    if [[ "$lint_rc" -ne 0 ]]; then
+        echo "  FAIL: lint --strict failed"
+        printf '%s\n' "$lint_out" | sed 's/^/    /'
+        error_count=$((error_count + 1))
+    else
+        echo "  PASS: lint --strict (0 errors, 0 warnings)"
+    fi
+
+    # 3. Canonical notes layout & stray root files
+    if [[ -f "notes.md" ]]; then
+        echo "  FAIL: stray notes.md at repro root (use notes/pr-<N>-review.md)"
+        error_count=$((error_count + 1))
+    fi
+    if [[ -f "draft-comment.md" ]]; then
+        echo "  FAIL: stray draft-comment.md at repro root (use notes/pr-<N>-comments.md)"
+        error_count=$((error_count + 1))
+    fi
+
+    local review_file=""
+    local comments_file=""
+    local review_ai_slop=""
+    if [[ -n "$pr_number" ]]; then
+        review_file="notes/pr-${pr_number}-review.md"
+        comments_file="notes/pr-${pr_number}-comments.md"
+
+        if [[ ! -s "$review_file" ]]; then
+            echo "  FAIL: missing or empty ${review_file}"
+            error_count=$((error_count + 1))
+        else
+            echo "  PASS: ${review_file} present"
+            review_ai_slop="$(_extract_review_ai_slop "$review_file")"
+            if [[ -z "$review_ai_slop" ]]; then
+                echo "  FAIL: ${review_file} is missing an 'AI slop: none|low|medium|high' flag"
+                error_count=$((error_count + 1))
+            elif ! _is_valid_ai_slop "$review_ai_slop"; then
+                echo "  FAIL: ${review_file} has invalid AI slop value '${review_ai_slop}' (expected none|low|medium|high)"
+                error_count=$((error_count + 1))
+            elif [[ -n "$manifest_ai_slop" && "$manifest_ai_slop" != "$review_ai_slop" ]]; then
+                echo "  FAIL: ai_slop mismatch between bdk-test.json ('${manifest_ai_slop}') and ${review_file} ('${review_ai_slop}')"
+                error_count=$((error_count + 1))
+            else
+                echo "  PASS: ai_slop=${review_ai_slop}"
+            fi
+
+            if grep -iqE '^##[[:space:]]+code[[:space:]]*(&|and)?[[:space:]]*style' "$review_file"; then
+                echo "  PASS: ${review_file} includes Code & style section"
+            else
+                echo "  FAIL: ${review_file} is missing a '## Code & style' section"
+                error_count=$((error_count + 1))
+            fi
+        fi
+
+        if [[ ! -s "$comments_file" ]]; then
+            echo "  FAIL: missing or empty ${comments_file}"
+            error_count=$((error_count + 1))
+        else
+            echo "  PASS: ${comments_file} present"
+        fi
+    fi
+
+    # 4. Run report check
+    local run_report=".bdk-test/run.json"
+    if [[ "$require_run_report" == true || -f "$run_report" ]]; then
+        if [[ ! -f "$run_report" ]]; then
+            echo "  FAIL: missing ${run_report} (run 'bdk-test run --report .bdk-test/run.json')"
+            error_count=$((error_count + 1))
+        elif ! require_json_tool 2>/dev/null; then
+            echo "  FAIL: jq is required to validate ${run_report}"
+            error_count=$((error_count + 1))
+        elif ! jq -e '.schema_version >= 2 and .status == "passed" and .exit_code == 0' "$run_report" >/dev/null 2>&1; then
+            echo "  FAIL: ${run_report} does not report a passing schema v2 run"
+            error_count=$((error_count + 1))
+        else
+            echo "  PASS: ${run_report} (schema v2, passed, exit_code=0)"
+        fi
+    fi
+
+    if [[ $error_count -gt 0 ]]; then
+        echo "Verify failed: ${error_count} error(s)."
+        return 1
+    fi
+    echo "Verify passed with no errors."
+}
+
+# ─────────────────────────────────────────────────────────
 # clean
 # ─────────────────────────────────────────────────────────
 
@@ -1479,6 +1672,9 @@ main() {
             ;;
         lint)
             cmd_lint "$@"
+            ;;
+        verify)
+            cmd_verify "$@"
             ;;
         clean)
             cmd_clean "$@"

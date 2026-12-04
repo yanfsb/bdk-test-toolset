@@ -56,7 +56,7 @@ existing user checkouts. End with a human-readable handoff.
 ## Phase 1: understand
 
 1. Identify the target repository: `bdk_wallet`, `bdk`, `bdk-tx`, or `bdk-cli`.
-2. Read the PR metadata, diff, linked issue, base, head, and CI state using
+2. Read the PR metadata, diff, linked issue, base, head, existing review comments, and CI state using
    read-only GitHub commands or web research when needed.
 3. Check environment readiness and inspect the existing repro without changing
    anything:
@@ -66,6 +66,11 @@ existing user checkouts. End with a human-readable handoff.
    bdk-test --repro-dir /absolute/path inspect --format json
    bdk-test --repro-dir /absolute/path lint --format json
    ```
+
+   **Fail-fast rule for cloud agents and automation:** if `bdk-test` cannot be
+   executed or `bdk-test doctor` reports a missing required dependency, stop and
+   report the blocker instead of improvising an ad-hoc `repro.sh` or root
+   `notes.md` / `draft-comment.md` layout.
 
 4. Formulate falsifiable review questions.
 5. Populate `notes/pr-NNN-review.md` with identification, questions, and diff
@@ -134,6 +139,39 @@ Review the submitted code independently of the repro result. Check:
 - relevant Bitcoin specifications and Core policy;
 - whether a limitation predates the PR.
 
+### BDK code and style pass
+
+Always include a dedicated `## Code & style (BDK conventions)` pass in
+`notes/pr-NNN-review.md` and propose concrete code/style improvements when
+warranted:
+
+- **Idiomatic Rust and error handling**: return `Result`, propagate with `?`,
+  avoid `.unwrap()`/`.expect()` in library code, keep functions focused and
+  readable.
+- **Public API and rustdoc**: check visibility, trait/method naming consistency
+  with BDK crates, intra-doc links (`[`Type`]`), and `# Errors` /
+  `# Implementation Details` sections when public APIs change.
+- **Feature gates and portability**: verify `no_std`, `std`, and optional
+  backend features (`rusqlite`, `file_store`, etc.) stay cleanly gated.
+- **Test quality and determinism**: flag timing-based sleeps (`thread::sleep`)
+  where barriers, hooks, or handlers can synchronize deterministically, and
+  check that tests fail when the fix is mutated.
+- **PR hygiene**: check changelog notice accuracy, commit scope, and whether
+  `Fixes #N` should be `Addresses #N` when part of an issue is deferred.
+
+### AI-slop signal
+
+Record an explicit `AI slop: none | low | medium | high` flag in
+`notes/pr-NNN-review.md` (and optionally `"ai_slop"` in `bdk-test.json`) with
+concrete observed evidence under `## AI-slop signal`:
+
+- Look for observable indicators: padded/boilerplate prose, tests that pass
+  vacuously or don't exercise the claimed bug, over-engineered abstractions for
+  a single call site, redundant comments restating code, or claims in the PR
+  body that contradict the diff.
+- Never accuse an author of using AI in upstream GitHub comments. Translate any
+  AI-slop observations into concrete technical or style feedback on the code.
+
 Use the host review system's typed finding format when available. Findings need an
 exact file/line, severity, evidence, and conclusion. Separate observed evidence
 from hypotheses.
@@ -145,19 +183,36 @@ engineer-to-engineer language. Include:
 
 - recommendation and rationale;
 - general review comment;
-- inline comments with file and head line;
+- inline comments with file and head line (including concrete code/style nits);
 - follow-up validation after rebase.
+
+Calibrate the recommendation carefully:
+
+- Use `Request changes` only for real bugs, regressions, API/safety breaks, or
+  missing core behavior introduced by the diff.
+- Use `tACK` or `Comment` with non-blocking nits for doc clarifications,
+  code/style suggestions, test determinism improvements, or follow-ups for
+  pre-existing limitations outside the PR's scope.
+- Cross-check the diff and existing PR discussion before requesting something
+  the PR already implements or already explains.
 
 Do not include internal tracing, unsupported claims, placeholders, or a claim that
 the agent posted anything.
 
 ## Phase 5: handoff
 
+Before handoff, run the deterministic review gate and ensure it exits `0`:
+
+```bash
+bdk-test --repro-dir /absolute/path verify --require-run-report --format json
+```
+
 Report:
 
 - paths to the review, comments, and `.bdk-test/run.json` artifacts;
+- `verify` result and recorded `AI slop` rating;
 - tests and repro commands actually run;
-- findings and residual uncertainty;
+- findings (including code/style recommendations) and residual uncertainty;
 - local branch/worktree state;
 - regtest backend state (`bitcoind` or Docker/Nigiri);
 - the action the user may choose on GitHub.
@@ -173,8 +228,9 @@ The CLI defaults to human-readable output. Agents and CI may use:
 ```bash
 bdk-test doctor --format json
 bdk-test --repro-dir PATH inspect --format json
-bdk-test --repro-dir PATH lint --format json
+bdk-test --repro-dir PATH lint --strict --format json
 bdk-test --repro-dir PATH run --report PATH/.bdk-test/run.json
+bdk-test --repro-dir PATH verify --require-run-report --format json
 bdk-test checkout --repo <repo> --pr <N> --worktree <path>
 NO_COLOR=1 bdk-test --repro-dir PATH status
 ```
