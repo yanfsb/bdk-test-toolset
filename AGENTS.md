@@ -102,9 +102,3 @@ This matters when testing with forks or worktrees — set the env var, use `conf
 - `assert_eq` is string comparison; `assert_gt`, `wait_for`, `btc_to_sats`, and `sats_to_btc` use bash arithmetic / `awk` (no `bc` required)
 - The `nigiri_rpc` wrapper strips ANSI color codes with `sed` because nigiri CLI emits them even when piped
 - `save_state` rewrites `state.env` via a pure-bash temp file + atomic `mv` (no `sed -i`), so values with `|`, `&`, `\`, or `'` work identically on macOS and Linux
-
-## Roadmap
-
-- Current: bash-based (this repo) with pluggable `bitcoind` and `nigiri` backends. Production use.
-- Future: see `ROADMAP.md` for expanded Rust-native tooling
-- The bash version is not deprecated until the Rust version is implemented and tested
