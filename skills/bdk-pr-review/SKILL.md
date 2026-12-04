@@ -179,12 +179,22 @@ from hypotheses.
 ## Phase 4: draft comments
 
 Write only candidate comments to `notes/pr-NNN-comments.md`. Use direct,
-engineer-to-engineer language. Include:
+natural engineer-to-engineer prose (2-5 plain sentences for a general comment,
+not a structured report). Include:
 
 - recommendation and rationale;
 - general review comment;
 - inline comments with file and head line (including concrete code/style nits);
 - follow-up validation after rebase.
+
+Avoid LLM-style filler in candidate comments:
+
+- Do not restate what CI already shows (e.g. "the full test suite and clippy
+  pass"). State only what you verified beyond CI.
+- Do not repeat points other reviewers already raised in the thread unless you
+  are adding new evidence.
+- Prefer plain sentences over rule-of-three checklists, bold bullet lead-ins,
+  or performative praise.
 
 Calibrate the recommendation carefully:
 
