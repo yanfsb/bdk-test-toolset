@@ -372,4 +372,112 @@ PLAIN_OUTPUT="$(NO_COLOR=1 bash -c 'source "$1/lib.sh"; log plain-output' bash "
 [[ "$PLAIN_OUTPUT" != *$'\033['* ]] || fail "NO_COLOR suppresses ANSI output"
 pass "NO_COLOR suppresses ANSI output"
 
+# ─────────────────────────────────────────────────────────
+# verify & ai_slop contract
+# ─────────────────────────────────────────────────────────
+
+VERIFY_DIR="$TMP_DIR/verify-pr611"
+mkdir -p "$VERIFY_DIR/notes" "$VERIFY_DIR/.bdk-test"
+cat > "$VERIFY_DIR/bdk-test.json" <<'EOF'
+{
+  "schema_version": 1,
+  "repository": "bdk_wallet",
+  "pr_number": 611,
+  "pr_url": "https://github.com/bitcoindevkit/bdk_wallet/pull/611",
+  "wallet_name": "pr611",
+  "ai_slop": "low"
+}
+EOF
+cat > "$VERIFY_DIR/repro.sh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+source "${TOOLSET_DIR}/lib.sh"
+run_test() {
+    echo "verify repro ok"
+}
+run_test "\$@"
+EOF
+chmod +x "$VERIFY_DIR/repro.sh"
+cat > "$VERIFY_DIR/notes/pr-611-review.md" <<'EOF'
+# Review — bdk_wallet PR #611
+
+## Identificação
+- AI slop: low
+
+## Code & style (BDK conventions)
+- Checked error propagation and docs.
+EOF
+cat > "$VERIFY_DIR/notes/pr-611-comments.md" <<'EOF'
+# Comments — bdk_wallet PR #611
+tACK deadbeef
+EOF
+
+# inspect surfaces ai_slop when present in bdk-test.json
+INSPECT_SLOP="$("$CLI" --repro-dir "$VERIFY_DIR" inspect --format json)"
+jq -e '.manifest.ai_slop == "low"' <<<"$INSPECT_SLOP" >/dev/null \
+    || fail "inspect JSON should include manifest.ai_slop"
+pass "inspect surfaces ai_slop from bdk-test.json"
+
+# verify passes without run.json when --require-run-report is not set
+VERIFY_JSON="$("$CLI" --repro-dir "$VERIFY_DIR" verify --format json)"
+jq -e '.schema_version == 1 and .command == "verify" and .status == "passed" and .exit_code == 0 and .errors == 0 and .ai_slop == "low"' <<<"$VERIFY_JSON" >/dev/null \
+    || fail "verify JSON should pass on valid repro: $VERIFY_JSON"
+pass "verify passes on valid review layout"
+
+# verify --require-run-report fails when run.json is missing
+set +e
+"$CLI" --repro-dir "$VERIFY_DIR" verify --require-run-report --format json >/dev/null 2>&1
+RC=$?
+set -e
+[[ "$RC" -ne 0 ]] || fail "verify --require-run-report must fail without .bdk-test/run.json"
+
+# generate run.json via run --report and re-verify
+"$CLI" --repro-dir "$VERIFY_DIR" run --report "$VERIFY_DIR/.bdk-test/run.json" >/dev/null
+VERIFY_RUN_JSON="$("$CLI" --repro-dir "$VERIFY_DIR" verify --require-run-report --format json)"
+jq -e '.status == "passed" and .exit_code == 0 and .ai_slop == "low"' <<<"$VERIFY_RUN_JSON" >/dev/null \
+    || fail "verify --require-run-report should pass after run --report: $VERIFY_RUN_JSON"
+pass "verify --require-run-report validates passing v2 run.json"
+
+# stray root notes.md fails verify
+touch "$VERIFY_DIR/notes.md"
+set +e
+STRAY_OUT="$("$CLI" --repro-dir "$VERIFY_DIR" verify 2>&1)"
+RC=$?
+set -e
+rm -f "$VERIFY_DIR/notes.md"
+[[ "$RC" -ne 0 && "$STRAY_OUT" == *"stray notes.md"* ]] || fail "verify must reject stray root notes.md"
+pass "verify rejects stray root notes.md"
+
+# ai_slop mismatch between manifest and review fails verify
+sed 's/AI slop: low/AI slop: high/' "$VERIFY_DIR/notes/pr-611-review.md" > "$VERIFY_DIR/notes/pr-611-review.md.tmp"
+mv "$VERIFY_DIR/notes/pr-611-review.md.tmp" "$VERIFY_DIR/notes/pr-611-review.md"
+set +e
+MISMATCH_OUT="$("$CLI" --repro-dir "$VERIFY_DIR" verify 2>&1)"
+RC=$?
+set -e
+[[ "$RC" -ne 0 && "$MISMATCH_OUT" == *"ai_slop mismatch"* ]] || fail "verify must reject ai_slop mismatch"
+pass "verify detects ai_slop mismatch between manifest and review"
+
+# invalid ai_slop fails verify
+sed 's/AI slop: high/AI slop: bogus/' "$VERIFY_DIR/notes/pr-611-review.md" > "$VERIFY_DIR/notes/pr-611-review.md.tmp"
+mv "$VERIFY_DIR/notes/pr-611-review.md.tmp" "$VERIFY_DIR/notes/pr-611-review.md"
+set +e
+INVALID_OUT="$("$CLI" --repro-dir "$VERIFY_DIR" verify 2>&1)"
+RC=$?
+set -e
+[[ "$RC" -ne 0 && "$INVALID_OUT" == *"invalid AI slop value"* ]] || fail "verify must reject invalid ai_slop value"
+pass "verify rejects invalid ai_slop values"
+
+# missing Code & style section fails verify
+cat > "$VERIFY_DIR/notes/pr-611-review.md" <<'EOF'
+# Review — bdk_wallet PR #611
+- AI slop: low
+EOF
+set +e
+STYLE_OUT="$("$CLI" --repro-dir "$VERIFY_DIR" verify 2>&1)"
+RC=$?
+set -e
+[[ "$RC" -ne 0 && "$STYLE_OUT" == *"Code & style"* ]] || fail "verify must require Code & style section"
+pass "verify requires Code & style section in review notes"
+
 echo "CLI contract tests passed"
