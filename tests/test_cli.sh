@@ -431,12 +431,23 @@ RC=$?
 set -e
 [[ "$RC" -ne 0 ]] || fail "verify --require-run-report must fail without .bdk-test/run.json"
 
-# generate run.json via run --report and re-verify
-"$CLI" --repro-dir "$VERIFY_DIR" run --report "$VERIFY_DIR/.bdk-test/run.json" >/dev/null
+# generate run.json via relative --repro-dir, --report, and --log from parent cwd
+(
+    cd "$TMP_DIR"
+    "$CLI" --repro-dir "verify-pr611" run \
+        --report "verify-pr611/.bdk-test/run.json" \
+        --log "verify-pr611/.bdk-test/run.log" >/dev/null
+)
+[[ -f "$VERIFY_DIR/.bdk-test/run.json" ]] \
+    || fail "relative --report must resolve against caller cwd, not nested inside repro-dir"
+[[ -f "$VERIFY_DIR/.bdk-test/run.log" ]] \
+    || fail "relative --log must resolve against caller cwd, not nested inside repro-dir"
+[[ ! -e "$VERIFY_DIR/verify-pr611" ]] \
+    || fail "relative --report/--log must not create nested repro-dir subdirectory"
 VERIFY_RUN_JSON="$("$CLI" --repro-dir "$VERIFY_DIR" verify --require-run-report --format json)"
 jq -e '.status == "passed" and .exit_code == 0 and .ai_slop == "low"' <<<"$VERIFY_RUN_JSON" >/dev/null \
-    || fail "verify --require-run-report should pass after run --report: $VERIFY_RUN_JSON"
-pass "verify --require-run-report validates passing v2 run.json"
+    || fail "verify --require-run-report should pass after relative run --report: $VERIFY_RUN_JSON"
+pass "run resolves relative --report/--log against caller cwd and verify validates v2 run.json"
 
 # stray root notes.md fails verify
 touch "$VERIFY_DIR/notes.md"
