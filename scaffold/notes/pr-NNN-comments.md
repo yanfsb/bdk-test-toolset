@@ -2,7 +2,7 @@
 
 Este arquivo contém **somente** textos prontos para publicar no GitHub. Análise, evidências e tracing completo ficam em `pr-{{PR_NUMBER}}-review.md`.
 
-**Regras:** frases curtas, tom direto, sem emojis, sem "Great work!", sem "I hope this helps!", sem corporate-speak. Se não soa como engenheiro falando com engenheiro, reescreve.
+**Regras:** frases curtas, tom direto e natural (como um engenheiro digitando no GitHub), sem emojis, sem "Great work!", sem "I hope this helps!", sem corporate-speak. Não repita o que o CI já mostra ("test suite and clippy pass"), não ecoe pontos que outros revisores já levantaram na thread sem evidência nova, e evite checklists em cadência de LLM.
 
 ---
 
