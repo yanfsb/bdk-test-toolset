@@ -15,11 +15,14 @@ creates `bdk-test.json`:
   "repository": "bdk_wallet",
   "pr_number": 500,
   "pr_url": "https://github.com/bitcoindevkit/bdk_wallet/pull/500",
-  "wallet_name": "pr500"
+  "wallet_name": "pr500",
+  "ai_slop": "none"
 }
 ```
 
-Supported targets are `bdk_wallet`, `bdk`, `bdk-tx`, and `bdk-cli`.
+Supported targets are `bdk_wallet`, `bdk`, `bdk-tx`, and `bdk-cli`. The optional
+`ai_slop` field accepts `none`, `low`, `medium`, or `high`, is surfaced by
+`inspect`, and is cross-checked by `verify` against `notes/pr-NNN-review.md`.
 
 This file is versionable and must not contain credentials, descriptors, private
 keys, RPC passwords, or machine-specific runtime state. Runtime state remains in
@@ -32,12 +35,15 @@ Agents and CI should always pass an absolute repro directory:
 ```bash
 bdk-test doctor --format json
 bdk-test --repro-dir /path/to/bdk-pr500-repro inspect --format json
-bdk-test --repro-dir /path/to/bdk-pr500-repro lint --format json
+bdk-test --repro-dir /path/to/bdk-pr500-repro lint --strict --format json
 bdk-test --repro-dir /path/to/bdk-pr500-repro run \
   --report /path/to/bdk-pr500-repro/.bdk-test/run.json
+bdk-test --repro-dir /path/to/bdk-pr500-repro verify --require-run-report --format json
 ```
 
-The `$PWD` fallback remains for interactive human use.
+Relative `--report` and `--log` paths passed to `run` resolve against the
+caller's working directory (not inside `--repro-dir`). The `$PWD` fallback
+remains for interactive human use.
 
 ## Output and exit codes
 
@@ -54,6 +60,12 @@ The `$PWD` fallback remains for interactive human use.
   services or read `state.env`.
 - `lint --format json` returns the lint output, status, error/warning counts,
   and exit code.
+- `verify [--require-run-report] --format json` runs the deterministic review
+  gate: validates `bdk-test.json`, runs `lint --strict`, requires canonical
+  `notes/pr-NNN-review.md` (with `AI slop:` and `## Code & style` sections) and
+  `notes/pr-NNN-comments.md`, rejects stray root `notes.md`/`draft-comment.md`,
+  and checks `.bdk-test/run.json` (schema v2, `status: "passed"`, `exit_code: 0`)
+  when present or required.
 - `run --report PATH` writes a **schema v2** run report containing:
   - `schema_version` (`2`), `command` (`"run"`), `repro_dir`, `status`,
     `exit_code`, `started_at`, `finished_at`, `duration_seconds`
@@ -89,6 +101,7 @@ branches, resets, cherry-picks, or mutates any existing user checkout.
 | `doctor` | read-only environment & backend check | allow |
 | `inspect` | read-only | allow |
 | `lint` | read-only | allow |
+| `verify` | read-only review gate | allow |
 | `new` | creates repro files | explicit scope/approval |
 | `checkout` | creates detached git worktree at an explicit path (non-destructive) | explicit scope/approval |
 | `run` | may build, start regtest backend (`bitcoind` or Docker/Nigiri), write state & reports | explicit phase approval |
