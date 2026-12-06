@@ -219,10 +219,17 @@ pub fn render_comments_md(
             let _ = writeln!(out, "{}", f.evidence);
         }
         if let Some(suggestion) = &f.suggestion {
-            let _ = writeln!(out);
-            let _ = writeln!(out, "```suggestion");
-            let _ = writeln!(out, "{suggestion}");
-            let _ = writeln!(out, "```");
+            let trimmed = suggestion.trim();
+            if !trimmed.is_empty() {
+                let _ = writeln!(out);
+                if looks_like_code_suggestion(trimmed) {
+                    let _ = writeln!(out, "```suggestion");
+                    let _ = writeln!(out, "{trimmed}");
+                    let _ = writeln!(out, "```");
+                } else {
+                    let _ = writeln!(out, "Suggestion: {trimmed}");
+                }
+            }
         }
         let _ = writeln!(out);
     }
@@ -325,6 +332,41 @@ fn severity_label(severity: FindingSeverity) -> &'static str {
     }
 }
 
+fn looks_like_code_suggestion(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // Explicit code syntax markers strongly indicate drop-in replacement code.
+    let code_tokens = [
+        ";", "{", "}", "::", "->", "=>", "#[", "let ", "fn ", "pub ", "const ", "match ", "if ",
+        "for ", "while ", "return ", "use ", "struct ", "enum ", "impl ", "//",
+    ];
+    let has_code_syntax = code_tokens.iter().any(|tok| trimmed.contains(tok))
+        || (trimmed.contains('(') && trimmed.contains(')'))
+        || trimmed.contains(" = ");
+
+    if !has_code_syntax {
+        return false;
+    }
+
+    // Single-line English sentences ending with a period and no semicolons/braces/calls
+    // are prose recommendations, not drop-in code.
+    if !trimmed.contains('\n')
+        && trimmed.ends_with('.')
+        && !trimmed.contains(';')
+        && !trimmed.contains('{')
+        && !trimmed.contains('}')
+        && !trimmed.contains("::")
+        && !trimmed.contains('(')
+    {
+        return false;
+    }
+
+    true
+}
+
 fn verdict_label(verdict: ValidationVerdict) -> &'static str {
     match verdict {
         ValidationVerdict::Confirmed => "confirmed",
@@ -382,6 +424,7 @@ mod tests {
                 worktree_path: repro_dir.to_path_buf(),
                 repro_dir: repro_dir.to_path_buf(),
             },
+            pr_body: None,
             changed_files: vec!["src/wallet.rs".to_string()],
             diff_summary: " src/wallet.rs | 10 +++++-----".to_string(),
             existing_comments: vec![],
@@ -389,6 +432,19 @@ mod tests {
             settled_claims: vec![],
             previous_audited_sha: None,
         }
+    }
+
+    #[test]
+    fn prose_suggestion_is_not_wrapped_in_github_suggestion_fence() {
+        assert!(!looks_like_code_suggestion(
+            "Add a shorter witness or scriptSig case and assert the expected replacement fee."
+        ));
+        assert!(looks_like_code_suggestion(
+            "let weight = txin.segwit_weight() - bitcoin::TxIn::default().segwit_weight();"
+        ));
+        assert!(looks_like_code_suggestion(
+            "if weight > max_weight {\n    return Err(Error::TooHeavy);\n}"
+        ));
     }
 
     #[test]

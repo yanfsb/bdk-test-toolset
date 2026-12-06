@@ -25,6 +25,7 @@ struct PendingValidation<'a> {
     index: usize,
     finding: &'a Finding,
     file_line_verified: bool,
+    possible_related_issue: Option<&'a crate::domain::OpenIssue>,
 }
 
 /// Stage 3 (`validate` + `skip-reported`):
@@ -44,19 +45,24 @@ pub async fn run_validate(
 
     // Step A (`skip-reported`) + Step B (deterministic `file:line` check).
     for (index, finding) in hunt.findings.iter().enumerate() {
-        if let Some(issue) = verify::match_open_issue(finding, &recon.open_issues) {
-            slots[index] = Some(ValidatedFinding {
-                finding: finding.clone(),
-                verdict: ValidationVerdict::SkippedReported,
-                reason: format!(
-                    "Matches existing open issue: {} ({})",
-                    issue.title, issue.url
-                ),
-                matched_issue_url: Some(issue.url.clone()),
-                file_line_verified: false,
-            });
-            continue;
-        }
+        let possible_related_issue =
+            match verify::classify_open_issue_match(finding, &recon.open_issues) {
+                verify::OpenIssueMatch::Duplicate(issue) => {
+                    slots[index] = Some(ValidatedFinding {
+                        finding: finding.clone(),
+                        verdict: ValidationVerdict::SkippedReported,
+                        reason: format!(
+                            "Matches existing open issue: {} ({})",
+                            issue.title, issue.url
+                        ),
+                        matched_issue_url: Some(issue.url.clone()),
+                        file_line_verified: false,
+                    });
+                    continue;
+                }
+                verify::OpenIssueMatch::Uncertain(issue) => Some(issue),
+                verify::OpenIssueMatch::Distinct => None,
+            };
 
         let file_line_verified = finding
             .location
@@ -67,6 +73,7 @@ pub async fn run_validate(
             index,
             finding,
             file_line_verified,
+            possible_related_issue,
         });
     }
 
@@ -173,6 +180,11 @@ fn build_validate_prompt(
             json!({
                 "finding": p.finding,
                 "file_line_verified": p.file_line_verified,
+                "possible_related_issue": p.possible_related_issue.map(|i| json!({
+                    "number": i.number,
+                    "title": i.title,
+                    "url": i.url,
+                })),
             })
         })
         .collect();
@@ -223,6 +235,7 @@ mod tests {
                 worktree_path: worktree.to_path_buf(),
                 repro_dir: worktree.join("repro"),
             },
+            pr_body: None,
             changed_files: vec!["src/lib.rs".to_string()],
             diff_summary: " src/lib.rs | 4 ++--".to_string(),
             existing_comments: vec![],

@@ -242,6 +242,8 @@ pub struct ExistingComment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconOutput {
     pub target: PrTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_body: Option<String>,
     pub changed_files: Vec<String>,
     pub diff_summary: String,
     pub existing_comments: Vec<ExistingComment>,

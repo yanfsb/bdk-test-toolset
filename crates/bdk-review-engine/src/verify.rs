@@ -102,27 +102,47 @@ pub fn verify_file_line(repo_root: &Path, loc: &FileLineRef) -> Result<()> {
     Ok(())
 }
 
-/// Deterministic token-overlap matcher between a finding and known open issues.
+/// Jaccard similarity threshold at or above which a finding is confidently a duplicate
+/// of an existing open issue (`skip-reported` without spending an LLM validation call).
+pub const OPEN_ISSUE_DUP_HIGH: f64 = 0.60;
+
+/// Jaccard similarity threshold below which a finding is confidently distinct from an
+/// open issue. Scores in `[OPEN_ISSUE_DUP_LOW, OPEN_ISSUE_DUP_HIGH)` are forwarded to
+/// the validation agent (fail-open).
+pub const OPEN_ISSUE_DUP_LOW: f64 = 0.20;
+
+/// Classification of a finding against existing open issues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenIssueMatch<'a> {
+    Duplicate(&'a OpenIssue),
+    Uncertain(&'a OpenIssue),
+    Distinct,
+}
+
+/// Classify a finding against known open issues using Jaccard token similarity.
 ///
-/// Extracts lowercased alphanumeric tokens of length >= 4 (ignoring common stopwords).
-/// Returns the best matching issue when token overlap is >= 2 or >= 40% of the issue's
-/// title tokens.
-pub fn match_open_issue<'a>(
+/// Compares finding title tokens (and title+summary tokens, taking the higher Jaccard
+/// score) against each issue's title+keyword tokens. Uses two bands modeled after
+/// `fee1dead`'s `skip-reported` stage:
+/// - `>= 0.60`: confident `Duplicate`
+/// - `0.20..0.60`: `Uncertain` (escalate to validator, fail-open)
+/// - `< 0.20`: `Distinct`
+pub fn classify_open_issue_match<'a>(
     finding: &Finding,
     open_issues: &'a [OpenIssue],
-) -> Option<&'a OpenIssue> {
-    let mut finding_tokens = tokenize(&finding.title);
-    finding_tokens.extend(tokenize(&finding.summary));
+) -> OpenIssueMatch<'a> {
+    let title_tokens = tokenize(&finding.title);
+    let mut full_tokens = title_tokens.clone();
+    full_tokens.extend(tokenize(&finding.summary));
 
-    if finding_tokens.is_empty() {
-        return None;
+    if full_tokens.is_empty() {
+        return OpenIssueMatch::Distinct;
     }
 
-    let mut best: Option<(&'a OpenIssue, usize, usize)> = None;
+    let mut best: Option<(&'a OpenIssue, f64)> = None;
 
     for issue in open_issues {
-        let title_tokens = tokenize(&issue.title);
-        let mut issue_tokens = title_tokens.clone();
+        let mut issue_tokens = tokenize(&issue.title);
         for kw in &issue.keywords {
             issue_tokens.extend(tokenize(kw));
         }
@@ -131,40 +151,56 @@ pub fn match_open_issue<'a>(
             continue;
         }
 
-        let overlap = finding_tokens.intersection(&issue_tokens).count();
-        if overlap == 0 {
-            continue;
-        }
-
-        let ratio_bps = if title_tokens.is_empty() {
-            0
-        } else {
-            (overlap * 10_000) / title_tokens.len()
-        };
-
-        let meets_threshold = overlap >= 2 || (!title_tokens.is_empty() && ratio_bps >= 4_000);
-        if !meets_threshold {
+        let title_jaccard = jaccard(&title_tokens, &issue_tokens);
+        let full_jaccard = jaccard(&full_tokens, &issue_tokens);
+        let score = title_jaccard.max(full_jaccard);
+        if score <= 0.0 {
             continue;
         }
 
         let is_better = match best {
             None => true,
-            Some((best_issue, best_overlap, best_ratio)) => {
-                (overlap, ratio_bps, std::cmp::Reverse(issue.number))
-                    > (
-                        best_overlap,
-                        best_ratio,
-                        std::cmp::Reverse(best_issue.number),
-                    )
+            Some((best_issue, best_score)) => {
+                score > best_score
+                    || ((score - best_score).abs() < f64::EPSILON
+                        && issue.number < best_issue.number)
             }
         };
 
         if is_better {
-            best = Some((issue, overlap, ratio_bps));
+            best = Some((issue, score));
         }
     }
 
-    best.map(|(issue, _, _)| issue)
+    match best {
+        Some((issue, score)) if score >= OPEN_ISSUE_DUP_HIGH => OpenIssueMatch::Duplicate(issue),
+        Some((issue, score)) if score >= OPEN_ISSUE_DUP_LOW => OpenIssueMatch::Uncertain(issue),
+        _ => OpenIssueMatch::Distinct,
+    }
+}
+
+/// Deterministic matcher returning `Some(issue)` only for confident duplicates
+/// (`Jaccard >= 0.60`).
+pub fn match_open_issue<'a>(
+    finding: &Finding,
+    open_issues: &'a [OpenIssue],
+) -> Option<&'a OpenIssue> {
+    match classify_open_issue_match(finding, open_issues) {
+        OpenIssueMatch::Duplicate(issue) => Some(issue),
+        OpenIssueMatch::Uncertain(_) | OpenIssueMatch::Distinct => None,
+    }
+}
+
+fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count();
+    if inter == 0 {
+        return 0.0;
+    }
+    let union = a.len() + b.len() - inter;
+    inter as f64 / union as f64
 }
 
 /// Deduplicate findings sharing the same `(file, start_line)` or same normalized title,
@@ -376,6 +412,57 @@ mod tests {
     }
 
     #[test]
+    fn match_open_issue_rejects_incidental_domain_token_overlap() {
+        let issues = vec![
+            OpenIssue {
+                number: 549,
+                title: "Fee bump with `fee_absolute` accepts equal fee and does not check fee rate"
+                    .to_string(),
+                url: "https://github.com/bitcoindevkit/bdk_wallet/issues/549".to_string(),
+                keywords: vec![],
+            },
+            OpenIssue {
+                number: 484,
+                title: "Rule 4: A TRUC transaction cannot have a sigop-adjusted virtual size larger than 10,000 vB."
+                    .to_string(),
+                url: "https://github.com/bitcoindevkit/bdk_wallet/issues/484".to_string(),
+                keywords: vec![],
+            },
+        ];
+
+        let rbf_finding = Finding {
+            id: "foreign-segwit-rbf-fee-underestimate".to_string(),
+            title: "Fee bump can underpay the replacement relay fee".to_string(),
+            angle: HuntAngle::Repro,
+            severity: FindingSeverity::NonBlocking,
+            location: None,
+            summary: "The new weight calculation removes the 5 WU margin on each foreign input, \
+                      but coin selection does not account for the 2 WU SegWit marker and flag."
+                .to_string(),
+            evidence: "Signed tx is 438 WU vs 436 WU estimated.".to_string(),
+            introduced_by_pr: true,
+            suggestion: None,
+        };
+        assert_eq!(match_open_issue(&rbf_finding, &issues), None);
+
+        let multi_input_finding = Finding {
+            id: "foreign-weight-multiple-inputs".to_string(),
+            title: "Per-input weight correction is untested with multiple foreign inputs"
+                .to_string(),
+            angle: HuntAngle::TestGaps,
+            severity: FindingSeverity::NonBlocking,
+            location: None,
+            summary:
+                "Every iteration creates a transaction with one manually selected foreign input."
+                    .to_string(),
+            evidence: "Single foreign input only.".to_string(),
+            introduced_by_pr: true,
+            suggestion: None,
+        };
+        assert_eq!(match_open_issue(&multi_input_finding, &issues), None);
+    }
+
+    #[test]
     fn match_open_issue_finds_best_overlap() {
         let finding = Finding {
             id: "F1".to_string(),
@@ -404,7 +491,16 @@ mod tests {
             },
         ];
 
-        let matched = match_open_issue(&finding, &issues).expect("should match issue 42");
+        assert!(matches!(
+            classify_open_issue_match(&finding, &issues),
+            OpenIssueMatch::Uncertain(issue) if issue.number == 42
+        ));
+
+        let exact_dup = Finding {
+            title: "Balance calculation fails on unconfirmed coinbase outputs".to_string(),
+            ..finding
+        };
+        let matched = match_open_issue(&exact_dup, &issues).expect("should match issue 42");
         assert_eq!(matched.number, 42);
     }
 

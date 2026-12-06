@@ -21,6 +21,10 @@ pub struct CheckoutCmd {
     /// Worktree path (defaults to <repro_dir>/.worktrees/<repo>-pr<N>).
     #[arg(long)]
     pub worktree: Option<PathBuf>,
+
+    /// Git remote to fetch the PR ref from (auto-detects bitcoindevkit/* remote if omitted).
+    #[arg(long)]
+    pub remote: Option<String>,
 }
 
 #[async_trait]
@@ -40,8 +44,13 @@ impl AppCommand for CheckoutCmd {
             )),
         };
 
+        let remote = match &self.remote {
+            Some(r) => r.clone(),
+            None => resolve_upstream_remote(repo_path, bdk_repo).await?,
+        };
+
         let pr_ref = format!("pull/{}/head", self.pr);
-        run_git(repo_path, &["fetch", "origin", &pr_ref]).await?;
+        run_git(repo_path, &["fetch", &remote, &pr_ref]).await?;
         let head_sha = run_git(repo_path, &["rev-parse", "FETCH_HEAD"])
             .await?
             .trim()
@@ -78,6 +87,34 @@ impl AppCommand for CheckoutCmd {
         });
 
         Ok(CommandOutput::ok(text, payload))
+    }
+}
+
+async fn resolve_upstream_remote(repo_path: &Path, bdk_repo: BdkRepo) -> Result<String, CliError> {
+    let raw = run_git(repo_path, &["remote", "-v"]).await?;
+    let expected_slug = bdk_repo.github_slug().to_ascii_lowercase();
+    let mut has_upstream = false;
+
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(name) = parts.next() else { continue };
+        let Some(url) = parts.next() else { continue };
+        let kind = parts.next().unwrap_or("");
+        if !kind.is_empty() && kind != "(fetch)" {
+            continue;
+        }
+        if url.to_ascii_lowercase().contains(&expected_slug) {
+            return Ok(name.to_string());
+        }
+        if name == "upstream" {
+            has_upstream = true;
+        }
+    }
+
+    if has_upstream {
+        Ok("upstream".to_string())
+    } else {
+        Ok("origin".to_string())
     }
 }
 

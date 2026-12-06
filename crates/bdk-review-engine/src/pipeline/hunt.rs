@@ -210,6 +210,20 @@ fn build_hunt_prompt(recon: &ReconOutput, angle: HuntAngle, schema: &Value) -> S
             .join("\n")
     };
 
+    let pr_body = recon
+        .pr_body
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.len() > 4000 {
+                format!("{}...(truncated)", &s[..4000])
+            } else {
+                s.to_string()
+            }
+        })
+        .unwrap_or_else(|| "(none)".to_string());
+
     let schema_str = serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string());
 
     format!(
@@ -220,7 +234,11 @@ fn build_hunt_prompt(recon: &ReconOutput, angle: HuntAngle, schema: &Value) -> S
          Base SHA: {base_sha}\n\
          Head SHA: {head_sha}\n\
          Previous Audited SHA: {prev_sha}\n\n\
+         Constraints:\n\
+         - Read-only audit: do NOT modify any files in the worktree.\n\
+         - Populate `suggestion` ONLY with literal drop-in replacement code for `location.start_line..=location.end_line`; use `null` for prose recommendations.\n\n\
          Objective:\n{angle_focus}\n\n\
+         PR Description (including author notes/questions):\n{pr_body}\n\n\
          Changed Files:\n{changed_files}\n\n\
          Diff Summary:\n{diff_summary}\n\n\
          Settled Claims (SKIP these, do not re-report):\n{settled}\n\n\
@@ -252,6 +270,7 @@ mod tests {
                 worktree_path: worktree.to_path_buf(),
                 repro_dir: repro.to_path_buf(),
             },
+            pr_body: Some("Notes to reviewers: please check edge cases.".to_string()),
             changed_files: vec!["src/wallet.rs".to_string()],
             diff_summary: " src/wallet.rs | 12 ++++++------".to_string(),
             existing_comments: vec![],

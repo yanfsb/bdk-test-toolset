@@ -22,7 +22,7 @@ pub struct ReviewCmd {
     /// Upstream pull request number.
     pub pr: u64,
 
-    /// LLM provider identifier (claude, opencode, codex, cursor-agent, mock, or custom name in --provider-config).
+    /// LLM provider identifier (claude, opencode, codex, codex-daybreak, cursor-agent, mock, or custom name in --provider-config).
     #[arg(long, default_value = "claude")]
     pub provider: String,
 

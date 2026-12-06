@@ -14,13 +14,13 @@ pub async fn run_recon(
 ) -> Result<ReconOutput> {
     let (changed_files, diff_summary) = collect_git_diff(target).await;
 
-    let (existing_comments, open_issues) = if offline {
-        (Vec::new(), Vec::new())
+    let (pr_body, existing_comments, open_issues) = if offline {
+        (None, Vec::new(), Vec::new())
     } else {
         let slug = target.repo.github_slug();
-        let comments = collect_gh_comments(&slug, target.pr_number).await;
+        let (body, comments) = collect_gh_pr_details(&slug, target.pr_number).await;
         let issues = collect_gh_open_issues(&slug).await;
-        (comments, issues)
+        (body, comments, issues)
     };
 
     let memory = feedback::load_feedback(feedback_path, target.repo.as_str())?;
@@ -28,6 +28,7 @@ pub async fn run_recon(
 
     Ok(ReconOutput {
         target: target.clone(),
+        pr_body,
         changed_files,
         diff_summary,
         existing_comments,
@@ -82,7 +83,10 @@ async fn collect_git_diff(target: &PrTarget) -> (Vec<String>, String) {
     (changed_files, diff_summary)
 }
 
-async fn collect_gh_comments(slug: &str, pr_number: u64) -> Vec<ExistingComment> {
+async fn collect_gh_pr_details(
+    slug: &str,
+    pr_number: u64,
+) -> (Option<String>, Vec<ExistingComment>) {
     let pr_str = pr_number.to_string();
     let Some(stdout) = run_command_stdout(
         "gh",
@@ -93,15 +97,15 @@ async fn collect_gh_comments(slug: &str, pr_number: u64) -> Vec<ExistingComment>
             "--repo",
             slug,
             "--json",
-            "reviews,comments",
+            "body,reviews,comments",
         ],
     )
     .await
     else {
-        return Vec::new();
+        return (None, Vec::new());
     };
 
-    parse_gh_pr_comments(&stdout)
+    parse_gh_pr_details(&stdout)
 }
 
 async fn collect_gh_open_issues(slug: &str) -> Vec<OpenIssue> {
@@ -175,6 +179,8 @@ struct GhReview {
 #[derive(Debug, Deserialize)]
 struct GhPrView {
     #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
     comments: Vec<GhComment>,
     #[serde(default)]
     reviews: Vec<GhReview>,
@@ -187,10 +193,15 @@ struct GhIssue {
     url: String,
 }
 
-fn parse_gh_pr_comments(raw: &str) -> Vec<ExistingComment> {
+fn parse_gh_pr_details(raw: &str) -> (Option<String>, Vec<ExistingComment>) {
     let Ok(view) = serde_json::from_str::<GhPrView>(raw) else {
-        return Vec::new();
+        return (None, Vec::new());
     };
+
+    let pr_body = view
+        .body
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty());
 
     let mut out = Vec::new();
 
@@ -222,7 +233,12 @@ fn parse_gh_pr_comments(raw: &str) -> Vec<ExistingComment> {
         }
     }
 
-    out
+    (pr_body, out)
+}
+
+#[cfg(test)]
+fn parse_gh_pr_comments(raw: &str) -> Vec<ExistingComment> {
+    parse_gh_pr_details(raw).1
 }
 
 fn convert_gh_comment(comment: GhComment) -> Option<ExistingComment> {
