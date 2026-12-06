@@ -415,17 +415,17 @@ mod tests {
     fn match_open_issue_rejects_incidental_domain_token_overlap() {
         let issues = vec![
             OpenIssue {
-                number: 549,
+                number: 1,
                 title: "Fee bump with `fee_absolute` accepts equal fee and does not check fee rate"
                     .to_string(),
-                url: "https://github.com/bitcoindevkit/bdk_wallet/issues/549".to_string(),
+                url: "https://example.invalid/repo/issues/1".to_string(),
                 keywords: vec![],
             },
             OpenIssue {
-                number: 484,
+                number: 2,
                 title: "Rule 4: A TRUC transaction cannot have a sigop-adjusted virtual size larger than 10,000 vB."
                     .to_string(),
-                url: "https://github.com/bitcoindevkit/bdk_wallet/issues/484".to_string(),
+                url: "https://example.invalid/repo/issues/2".to_string(),
                 keywords: vec![],
             },
         ];

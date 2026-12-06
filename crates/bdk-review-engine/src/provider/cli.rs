@@ -83,13 +83,14 @@ impl AgentProvider for CliProvider {
 
         if !uses_placeholder {
             if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(prompt.as_bytes())
-                    .await
-                    .map_err(|e| EngineError::Provider {
-                        provider: self.config.name.clone(),
-                        message: format!("failed to write prompt to stdin: {e}"),
-                    })?;
+                if let Err(e) = stdin.write_all(prompt.as_bytes()).await {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        return Err(EngineError::Provider {
+                            provider: self.config.name.clone(),
+                            message: format!("failed to write prompt to stdin: {e}"),
+                        });
+                    }
+                }
                 let _ = stdin.shutdown().await;
             }
         }
