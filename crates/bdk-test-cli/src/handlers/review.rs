@@ -1,0 +1,204 @@
+use crate::context::AppContext;
+use crate::error::CliError;
+use crate::handlers::AppCommand;
+use crate::output::CommandOutput;
+use async_trait::async_trait;
+use bdk_review_engine::domain::{AiSlop, BdkRepo, PrTarget};
+use bdk_review_engine::pipeline::{run_pipeline, PipelineConfig};
+use bdk_review_engine::provider::cli::CliProvider;
+use bdk_review_engine::provider::mock::MockProvider;
+use bdk_review_engine::provider::{AgentProvider, ProviderConfig, ProvidersFile};
+use clap::Args;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+#[derive(Debug, Args)]
+pub struct ReviewCmd {
+    /// Target BDK repository (bdk_wallet, bdk, bdk-tx, bdk-cli).
+    pub repo: String,
+
+    /// Upstream pull request number.
+    pub pr: u64,
+
+    /// LLM provider identifier (claude, opencode, codex, cursor-agent, mock, or custom name in --provider-config).
+    #[arg(long, default_value = "claude")]
+    pub provider: String,
+
+    /// Optional TOML provider configuration file path.
+    #[arg(long)]
+    pub provider_config: Option<PathBuf>,
+
+    /// Resume from the last completed pipeline stage.
+    #[arg(long)]
+    pub resume: bool,
+
+    /// Skip GitHub (`gh`) queries and run purely against local git state.
+    #[arg(long)]
+    pub offline: bool,
+
+    /// Optional pre-existing git worktree path for the PR.
+    #[arg(long)]
+    pub worktree: Option<PathBuf>,
+
+    /// Optional base commit SHA (defaults to `HEAD~1` or `unknown`).
+    #[arg(long)]
+    pub base_sha: Option<String>,
+
+    /// Optional head commit SHA (defaults to `HEAD` in the worktree).
+    #[arg(long)]
+    pub head_sha: Option<String>,
+
+    /// Optional directory for cross-run feedback memory (defaults to `<repro_dir>/.bdk-test/feedback`).
+    #[arg(long)]
+    pub feedback_dir: Option<PathBuf>,
+}
+
+fn git_rev_parse(dir: &Path, rev: &str) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", rev])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() {
+        None
+    } else {
+        Some(sha)
+    }
+}
+
+fn build_provider(
+    name: &str,
+    config_path: Option<&Path>,
+) -> Result<(Arc<dyn AgentProvider>, usize), CliError> {
+    if name == "mock" && config_path.is_none() {
+        let empty_findings = "```json\n{\"findings\":[]}\n```";
+        let empty_validated = "```json\n{\"validated\":[]}\n```";
+        let mock = MockProvider::new("mock")
+            .with_substring_response("adversarial", empty_validated)
+            .with_response(empty_findings)
+            .with_response(empty_findings)
+            .with_response(empty_findings);
+        return Ok((Arc::new(mock), 1));
+    }
+
+    let cfg = if let Some(path) = config_path {
+        let file = ProvidersFile::load(path)?;
+        file.resolve(name)?
+    } else {
+        ProviderConfig::preset(name)?
+    };
+    let max_repair_turns = cfg.max_repair_turns;
+    Ok((Arc::new(CliProvider::new(cfg)), max_repair_turns))
+}
+
+#[async_trait]
+impl AppCommand for ReviewCmd {
+    async fn execute(&self, ctx: &AppContext) -> Result<CommandOutput, CliError> {
+        let bdk_repo = BdkRepo::parse_repo(&self.repo).ok_or_else(|| CliError::InvalidRepo {
+            repo: self.repo.clone(),
+        })?;
+
+        let provider_config_path = self
+            .provider_config
+            .as_deref()
+            .map(|p| ctx.resolve_from_cwd(p));
+        let (provider, max_repair_turns) =
+            build_provider(&self.provider, provider_config_path.as_deref())?;
+
+        let worktree_path = self
+            .worktree
+            .as_deref()
+            .map(|p| ctx.resolve_from_cwd(p))
+            .unwrap_or_else(|| ctx.repro_dir.clone());
+
+        let head_sha = self
+            .head_sha
+            .clone()
+            .or_else(|| git_rev_parse(&worktree_path, "HEAD"))
+            .unwrap_or_else(|| "HEAD".to_string());
+        let base_sha = self
+            .base_sha
+            .clone()
+            .or_else(|| git_rev_parse(&worktree_path, "HEAD~1"))
+            .unwrap_or_else(|| "HEAD".to_string());
+
+        let pr_url = format!(
+            "https://github.com/{}/pull/{}",
+            bdk_repo.github_slug(),
+            self.pr
+        );
+
+        let target = PrTarget {
+            repo: bdk_repo,
+            pr_number: self.pr,
+            pr_url: pr_url.clone(),
+            head_sha: head_sha.clone(),
+            base_sha: base_sha.clone(),
+            worktree_path,
+            repro_dir: ctx.repro_dir.clone(),
+        };
+
+        let feedback_dir = self
+            .feedback_dir
+            .as_deref()
+            .map(|p| ctx.resolve_from_cwd(p))
+            .unwrap_or_else(|| ctx.repro_dir.join(".bdk-test").join("feedback"));
+
+        let pipeline_cfg = PipelineConfig {
+            resume: self.resume,
+            offline: self.offline,
+            max_repair_turns,
+            feedback_dir,
+            ai_slop: AiSlop::Low,
+        };
+
+        let result = run_pipeline(&target, provider, &pipeline_cfg).await?;
+
+        let stages_executed: Vec<&str> =
+            result.stages_executed.iter().map(|s| s.as_str()).collect();
+        let stages_resumed: Vec<&str> = result.stages_resumed.iter().map(|s| s.as_str()).collect();
+
+        let text = format!(
+            "bdk-test review: {} PR {} ({pr_url})\n  action: {:?}\n  ai_slop: {}\n  findings: {} ({} validated)\n  stages executed: {:?}\n  stages resumed: {:?}\n  review: {}\n  comments: {}",
+            bdk_repo.as_str(),
+            self.pr,
+            result.draft.action,
+            result.draft.ai_slop,
+            result.hunt.findings.len(),
+            result.validate.validated.len(),
+            stages_executed,
+            stages_resumed,
+            result.draft.review_md_path.display(),
+            result.draft.comments_md_path.display(),
+        );
+
+        let payload = json!({
+            "status": "completed",
+            "repo": bdk_repo.as_str(),
+            "pr_number": self.pr,
+            "pr_url": pr_url,
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "provider": self.provider,
+            "resume": self.resume,
+            "action": result.draft.action,
+            "ai_slop": result.draft.ai_slop,
+            "findings_count": result.hunt.findings.len(),
+            "validated_count": result.validate.validated.len(),
+            "duplicates_dropped": result.hunt.duplicates_dropped,
+            "stages_executed": stages_executed,
+            "stages_resumed": stages_resumed,
+            "review_md": result.draft.review_md_path.display().to_string(),
+            "comments_md": result.draft.comments_md_path.display().to_string(),
+        });
+
+        Ok(CommandOutput::ok(text, payload))
+    }
+}

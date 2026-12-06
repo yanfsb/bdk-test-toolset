@@ -15,12 +15,11 @@ pub fn assert_mempool_contains(rpc: &Client, txid: &bdk_wallet::bitcoin::Txid) {
 
 /// Assert that a transaction is NOT in the mempool.
 pub fn assert_mempool_not_contains(rpc: &Client, txid: &bdk_wallet::bitcoin::Txid) {
-    match rpc.get_mempool_entry(txid) {
-        Ok(entry) => panic!(
+    if let Ok(entry) = rpc.get_mempool_entry(txid) {
+        panic!(
             "Expected tx {} to NOT be in mempool, but found with fee {}",
             txid, entry.fees.base
-        ),
-        Err(_) => {}
+        );
     }
 }
 

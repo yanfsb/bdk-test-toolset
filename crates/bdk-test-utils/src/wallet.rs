@@ -60,9 +60,9 @@ pub fn sync_wallet_electrum(
     stop_gap: usize,
     batch_size: usize,
 ) -> Result<()> {
-    let client = bdk_electrum::BdkElectrumClient::new(
-        bdk_electrum::electrum_client::Client::new(electrum_url)?,
-    );
+    let client = bdk_electrum::BdkElectrumClient::new(bdk_electrum::electrum_client::Client::new(
+        electrum_url,
+    )?);
     client.populate_tx_cache(wallet.tx_graph().full_txs().map(|tx_node| tx_node.tx));
 
     let request = wallet.start_full_scan();

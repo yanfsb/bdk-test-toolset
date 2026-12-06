@@ -1,6 +1,9 @@
 # Local user overrides (copy from config.example)
 config.local
 
+# Cargo build artifacts
+target/
+
 # OS / editor artifacts
 .DS_Store
 *.swp
