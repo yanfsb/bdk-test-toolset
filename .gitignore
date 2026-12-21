@@ -1,5 +1,6 @@
-# Local user overrides (copy from config.example)
-config.local
+# Local reports and generated PR repro/worktree data
+.bdk-test/
+/reviews/
 
 # Cargo build artifacts
 target/

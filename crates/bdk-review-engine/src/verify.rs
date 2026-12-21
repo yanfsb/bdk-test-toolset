@@ -122,8 +122,8 @@ pub enum OpenIssueMatch<'a> {
 /// Classify a finding against known open issues using Jaccard token similarity.
 ///
 /// Compares finding title tokens (and title+summary tokens, taking the higher Jaccard
-/// score) against each issue's title+keyword tokens. Uses two bands modeled after
-/// `fee1dead`'s `skip-reported` stage:
+/// score) against each issue's title+keyword tokens. Uses two bands to avoid dropping
+/// findings on incidental token overlap:
 /// - `>= 0.60`: confident `Duplicate`
 /// - `0.20..0.60`: `Uncertain` (escalate to validator, fail-open)
 /// - `< 0.20`: `Distinct`

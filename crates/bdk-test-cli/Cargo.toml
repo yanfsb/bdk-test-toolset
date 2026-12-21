@@ -2,6 +2,7 @@
 name = "bdk-test-cli"
 version = "0.2.0"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Rust CLI for BDK PR review reproductions and multi-agent review pipelines"

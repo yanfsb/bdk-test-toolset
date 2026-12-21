@@ -17,10 +17,6 @@ pub struct NewCmd {
     /// Upstream pull request number.
     pub pr: u64,
 
-    /// Scaffold a Rust reproduction crate (enabled by default).
-    #[arg(long)]
-    pub rust: bool,
-
     /// Destination directory (defaults to reviews/<repo>-pr<N>).
     #[arg(long)]
     pub dir: Option<PathBuf>,
@@ -74,6 +70,7 @@ impl AppCommand for NewCmd {
         let comments_notes_path = notes_dir.join(format!("pr-{}-comments.md", self.pr));
         let cargo_toml_path = target_dir.join("rust-repro").join("Cargo.toml");
         let main_rs_path = rust_src_dir.join("main.rs");
+        let gitignore_path = target_dir.join(".gitignore");
 
         fs::write(
             &manifest_path,
@@ -90,6 +87,10 @@ impl AppCommand for NewCmd {
         )?;
         fs::write(&cargo_toml_path, render_cargo_toml(bdk_repo, self.pr))?;
         fs::write(&main_rs_path, render_main_rs(bdk_repo, self.pr))?;
+        fs::write(
+            &gitignore_path,
+            ".bdk-test/\n.worktrees/\nrust-repro/target/\n",
+        )?;
 
         let created_files = vec![
             manifest_path.display().to_string(),
@@ -98,10 +99,11 @@ impl AppCommand for NewCmd {
             comments_notes_path.display().to_string(),
             cargo_toml_path.display().to_string(),
             main_rs_path.display().to_string(),
+            gitignore_path.display().to_string(),
         ];
 
         let text = format!(
-            "Scaffolded {} PR {} repro at {}\n  - bdk-test.json\n  - README.md\n  - notes/pr-{}-review.md\n  - notes/pr-{}-comments.md\n  - rust-repro/Cargo.toml\n  - rust-repro/src/main.rs",
+            "Scaffolded {} PR {} repro at {}\n  - bdk-test.json\n  - README.md\n  - notes/pr-{}-review.md\n  - notes/pr-{}-comments.md\n  - rust-repro/Cargo.toml\n  - rust-repro/src/main.rs\n  - .gitignore",
             bdk_repo.as_str(),
             self.pr,
             target_dir.display(),
@@ -139,6 +141,7 @@ fn render_readme(repo: BdkRepo, pr: u64, pr_url: &str) -> String {
     format!(
         "# {} PR {} Reproduction\n\n\
          - PR: {pr_url}\n\
+         - Replace the failing TODO test in `rust-repro/src/main.rs` with a PR-specific assertion.\n\
          - Run: `bdk-test --repro-dir . run --report .bdk-test/run.json`\n\
          - Verify: `bdk-test --repro-dir . verify --require-run-report --format json`\n",
         repo.as_str(),
@@ -187,7 +190,8 @@ fn render_cargo_toml(repo: BdkRepo, pr: u64) -> String {
          [package]\n\
          name = \"{crate_name}\"\n\
          version = \"0.1.0\"\n\
-         edition = \"2021\"\n\n\
+         edition = \"2021\"\n\
+         rust-version = \"1.89\"\n\n\
          [dependencies]\n"
     )
 }
@@ -200,8 +204,8 @@ fn render_main_rs(repo: BdkRepo, pr: u64) -> String {
          #[cfg(test)]\n\
          mod tests {{\n\
              #[test]\n\
-             fn repro_smoke_test() {{\n\
-                 assert_eq!(2 + 2, 4);\n\
+             fn implement_pr_specific_regression_test() {{\n\
+                 panic!(\"TODO: replace this with a regression test for PR {pr}\");\n\
              }}\n\
          }}\n",
         repo.as_str()

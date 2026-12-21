@@ -2,9 +2,10 @@
 name = "bdk-review-engine"
 version = "0.1.0"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Staged multi-agent BDK PR review engine inspired by fee1dead"
+description = "Staged multi-agent BDK pull request review engine"
 
 [dependencies]
 async-trait.workspace = true

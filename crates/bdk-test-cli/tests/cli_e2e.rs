@@ -15,6 +15,19 @@ fn parse_json_stdout(bytes: &[u8]) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("invalid JSON stdout: {e}\n{text}"))
 }
 
+fn workspace_head() -> (std::path::PathBuf, String) {
+    let worktree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = StdCommand::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("read workspace HEAD");
+    assert!(output.status.success(), "git rev-parse HEAD failed");
+    let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (worktree, head)
+}
+
 #[test]
 fn doctor_format_json_reports_tools_and_paths() {
     let tmp = TempDir::new().expect("tempdir");
@@ -65,6 +78,18 @@ fn new_run_and_verify_happy_path() {
     assert!(repro_dir.join("rust-repro/Cargo.toml").is_file());
     assert!(repro_dir.join("notes/pr-611-review.md").is_file());
     assert!(repro_dir.join("notes/pr-611-comments.md").is_file());
+    assert_eq!(
+        fs::read_to_string(repro_dir.join(".gitignore")).expect("read repro gitignore"),
+        ".bdk-test/\n.worktrees/\nrust-repro/target/\n"
+    );
+    let main_rs = repro_dir.join("rust-repro/src/main.rs");
+    let scaffold_source = fs::read_to_string(&main_rs).expect("read Rust scaffold");
+    assert!(scaffold_source.contains("TODO: replace this with a regression test"));
+    fs::write(
+        main_rs,
+        "#[test]\nfn tests_a_specific_regression() { assert_eq!(2 + 2, 4); }\n",
+    )
+    .expect("replace scaffold with test body");
 
     // 2. Run Rust repro and write run.json relative to caller CWD
     let rel_report = Path::new("reviews/bdk_wallet-pr611/.bdk-test/run.json");
@@ -308,6 +333,7 @@ fn review_mock_provider_runs_full_pipeline_and_returns_structured_json() {
     let tmp = TempDir::new().expect("tempdir");
     let repro_dir = tmp.path().join("bdk-tx-pr55");
     fs::create_dir_all(&repro_dir).expect("mkdir");
+    let (worktree, base_sha) = workspace_head();
 
     let out = bdk_test_cmd()
         .args([
@@ -319,6 +345,10 @@ fn review_mock_provider_runs_full_pipeline_and_returns_structured_json() {
             "--provider",
             "mock",
             "--offline",
+            "--worktree",
+            worktree.to_str().expect("utf8"),
+            "--base-sha",
+            &base_sha,
             "--format",
             "json",
         ])

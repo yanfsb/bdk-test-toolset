@@ -8,11 +8,15 @@ on:
 jobs:
   rust-workspace:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        toolchain: ["1.89.0", stable]
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ matrix.toolchain }}
           components: rustfmt, clippy
 
       - name: Check formatting
@@ -23,3 +27,6 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace
+
+      - name: Compile standalone regtest example
+        run: cargo test --no-run --manifest-path examples/wallet-regtest/rust-repro/Cargo.toml

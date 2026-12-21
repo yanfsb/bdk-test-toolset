@@ -40,9 +40,9 @@ pub enum Commands {
     /// Execute the reproduction (Rust repro by default, or legacy repro.sh).
     Run(RunCmd),
 
-    /// Verify review artifacts and optional run report against the bdk-reviews contract.
+    /// Verify review notes and an optional run report.
     Verify(VerifyCmd),
 
-    /// Run the multi-agent PR review pipeline (stub until pipeline wiring).
+    /// Run the staged multi-agent PR review pipeline.
     Review(ReviewCmd),
 }

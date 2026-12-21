@@ -67,9 +67,12 @@ bdk-test --repro-dir reviews/<repo>-pr<N> \
   --format json
 ```
 
-Pass `--resume` to continue from the last completed stage under `.bdk-test/pipeline/`,
-or `--offline` to skip `gh` queries. Always audit the generated findings and comments
-against the actual diff before handoff.
+Pass `--resume` to continue from matching cached stages under `.bdk-test/pipeline/`;
+changed base/head/worktree targets invalidate the cache. Online review reads the PR's
+base branch and commit from GitHub and calculates the merge base with the selected
+head. For offline review, pass `--base-sha <commit>` (available in the worktree) along
+with `--offline`; the CLI will not guess a base. Always audit generated findings and
+comments against the actual diff before handoff.
 
 ### Option B: Direct review (without external sub-CLI)
 
@@ -101,7 +104,9 @@ bdk-test --repro-dir reviews/<repo>-pr<N> \
 ```
 
 `bdk-test run` executes `rust-repro/Cargo.toml` via `cargo test` (or falls back to a
-legacy `repro.sh` if present).
+legacy `repro.sh` if present). The template from `bdk-test new` contains a deliberately
+failing TODO test; replace it with a PR-specific regression test before relying on a
+successful run.
 
 ## Phase 4: notes & candidate comments
 

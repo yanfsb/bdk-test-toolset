@@ -1,10 +1,11 @@
 [package]
 name = "bdk-test-utils"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 description = "Shared test utilities for BDK integration test reproductions"
-license = "MIT"
-repository = "https://github.com/yanfsb/bdk-test-toolset"
+license.workspace = true
+repository.workspace = true
 
 [features]
 default = ["testenv"]

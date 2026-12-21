@@ -1,121 +1,131 @@
 # bdk-test-toolset
 
-Rust workspace, CLI (`bdk-test`), regtest test harness (`bdk-test-utils`), and multi-agent PR review engine (`bdk-review-engine`) for Bitcoin Dev Kit repositories (`bdk_wallet`, `bdk`, `bdk-tx`, `bdk-cli`).
+A Rust workspace for reproducing and reviewing Bitcoin Dev Kit pull requests. It provides the `bdk-test` CLI, a regtest harness for wallet tests, and an optional staged multi-agent review engine. The tool is community-maintained and is not an official BDK project.
 
 ## Quick start
 
+### Requirements
+
+- Rust **1.89 or newer** and Cargo
+- Git
+- For the included regtest example, Bitcoin Core `bitcoind` on `PATH` or at `BITCOIND_EXE`
+
+The CLI and workspace tests do not need a running Bitcoin node. The example starts its own disposable regtest node and stops it when the test finishes. It uses no Docker, Electrum server, GitHub credentials, or AI provider.
+
+### Clone and run a real wallet test
+
 ```bash
-# Build the CLI
+git clone https://github.com/yanfsb/bdk-test-toolset.git
+cd bdk-test-toolset
+
+rustc --version # 1.89 or newer
 cargo build --release -p bdk-test-cli
 
-# Check dependencies and detected repo paths
-./target/release/bdk-test doctor --format json
+# Optional when bitcoind is not on PATH:
+export BITCOIND_EXE=/absolute/path/to/bitcoind
 
-# Scaffold a PR repro into reviews/<repo>-pr<N>/
-./target/release/bdk-test new bdk_wallet 500
-
-# Isolate the PR head in a detached worktree (auto-detects bitcoindevkit/* remote)
-BDK_WALLET_REPO=../bdk_wallet \
-  ./target/release/bdk-test --repro-dir reviews/bdk_wallet-pr500 checkout bdk_wallet 500
-
-# Run the staged multi-agent review pipeline (optional)
-./target/release/bdk-test --repro-dir reviews/bdk_wallet-pr500 \
-  review bdk_wallet 500 \
-  --provider codex-daybreak \
-  --worktree reviews/bdk_wallet-pr500/.worktrees/bdk_wallet-pr500
-
-# Run the repro and verify the exit gate
-./target/release/bdk-test --repro-dir reviews/bdk_wallet-pr500 \
-  run --report reviews/bdk_wallet-pr500/.bdk-test/run.json
-./target/release/bdk-test --repro-dir reviews/bdk_wallet-pr500 \
-  verify --require-run-report --format json
+./target/release/bdk-test \
+  --repro-dir examples/wallet-regtest \
+  run --report examples/wallet-regtest/.bdk-test/run.json
 ```
 
-## Workspace layout
+The example pins `bdk_wallet` 3.2.1, starts a local regtest node, creates a deterministic test wallet, sends it 1 BTC, mines a confirmation, and asserts the confirmed balance. `run` executes its `rust-repro/Cargo.toml` and writes a schema-v2 report. Reports contain local paths and are ignored by Git; do not publish them without reviewing their contents.
 
-```text
-bdk-test-toolset/
-├── Cargo.toml                     # Cargo workspace root
-├── crates/
-│   ├── bdk-review-engine/         # 4-stage multi-agent review pipeline
-│   ├── bdk-test-cli/              # `bdk-test` binary (clap + JSON/text output)
-│   └── bdk-test-utils/            # Rust regtest harness (`TestenvHarness` + `CliRunner`)
-├── skills/
-│   └── bdk-pr-review/SKILL.md     # Agent-neutral BDK PR review workflow
-├── docs/                          # Authoring and automation reference
-└── .github/workflows/ci.yml       # fmt, clippy (-D warnings), workspace tests
-```
-
-## CLI reference
-
-All subcommands accept `--repro-dir <PATH>` (default `.`) and `--format text|json` (default `text`).
+You can run the example directly, without building the CLI first:
 
 ```bash
-# Environment readiness and repo path detection
-bdk-test doctor [--format json]
+BITCOIND_EXE=/absolute/path/to/bitcoind \
+  cargo test --manifest-path examples/wallet-regtest/rust-repro/Cargo.toml
+```
 
-# Scaffold reviews/<repo>-pr<N>/ (Rust repro + bdk-test.json + notes/)
+Sample result (selected fields; local paths and timestamps omitted):
+
+```json
+{
+  "schema_version": 2,
+  "backend_strategy": "rust-repro",
+  "status": "passed",
+  "exit_code": 0
+}
+```
+
+## Reproduce a BDK pull request
+
+Build or install `bdk-test`, then point it at an existing BDK checkout. The checkout command fetches the PR head into a detached worktree; it does not switch or reset the existing checkout.
+
+```bash
+./target/release/bdk-test new bdk_wallet 611
+BDK_WALLET_REPO=/path/to/bdk_wallet \
+  ./target/release/bdk-test \
+  --repro-dir reviews/bdk_wallet-pr611 \
+  checkout bdk_wallet 611
+```
+
+`new` creates the manifest, notes, and a Rust repro template. The generated test deliberately fails with a TODO until you replace it with a PR-specific regression test. Review generated files before committing them.
+
+## Optional multi-agent review
+
+`review` runs `recon` → parallel `hunt` → `validate` → `draft`. It can use a supported local agent CLI or a custom provider configuration. The review pipeline is optional; ordinary repros do not require an agent.
+
+```bash
+./target/release/bdk-test \
+  --repro-dir reviews/bdk_wallet-pr611 \
+  review bdk_wallet 611 \
+  --provider codex-daybreak \
+  --worktree reviews/bdk_wallet-pr611/.worktrees/bdk_wallet-pr611
+```
+
+By default, the CLI reads the PR's base branch from GitHub and diffs from its merge base. Offline reviews must supply a base commit that exists locally:
+
+```bash
+./target/release/bdk-test \
+  --repro-dir reviews/bdk_wallet-pr611 \
+  review bdk_wallet 611 --provider mock --offline \
+  --base-sha <local-base-commit>
+```
+
+Review providers execute local programs and may process repository data. Review their permissions and output; the tool does not post comments or submit reviews to GitHub.
+
+## Workspace
+
+```text
+crates/
+├── bdk-review-engine/  # staged review, validation, and draft generation
+├── bdk-test-cli/       # `bdk-test` commands and JSON/text output
+└── bdk-test-utils/     # regtest harness and CLI helpers
+examples/
+└── wallet-regtest/     # standalone, real BDK wallet integration test
+skills/
+└── bdk-pr-review/      # agent-neutral review workflow
+```
+
+The standalone regtest example is intentionally outside the default workspace test suite because it launches `bitcoind`.
+
+## CLI commands
+
+```text
+bdk-test doctor
 bdk-test new <repo> <pr> [--dir <path>]
-
-# Fetch pull/<pr>/head into a detached worktree without mutating your main checkout
 bdk-test checkout <repo> <pr> [--worktree <path>] [--remote <name>]
-
-# Run Rust repro (`rust-repro/Cargo.toml`) or legacy `repro.sh` fallback and emit v2 run.json
-bdk-test --repro-dir <path> run --report <path>/.bdk-test/run.json
-
-# Deterministic exit gate (manifest, notes, AI-slop consistency, run.json)
-bdk-test --repro-dir <path> verify [--require-run-report] [--format json]
-
-# Staged multi-agent PR review pipeline
-bdk-test --repro-dir <path> review <repo> <pr> \
-  [--provider claude|opencode|codex|codex-daybreak|cursor-agent|mock] \
-  [--provider-config <providers.toml>] \
-  [--worktree <path>] [--resume] [--offline]
+bdk-test [--repro-dir <path>] run [--report <path>] [-- <args>...]
+bdk-test [--repro-dir <path>] verify [--require-run-report]
+bdk-test [--repro-dir <path>] review <repo> <pr> [options]
 ```
 
-Supported `<repo>` targets: `bdk_wallet`, `bdk`, `bdk-tx`, `bdk-cli`.
+All commands accept `--format text|json`. Supported repositories are `bdk_wallet`, `bdk`, `bdk-tx`, and `bdk-cli`. `run` executes a repro's `rust-repro/Cargo.toml`; it retains a legacy `repro.sh` fallback for existing repros.
 
-## Multi-agent review pipeline (`bdk-review-engine`)
+See [Repro authoring](docs/authoring.md) and the [automation contract](docs/automation.md) for details.
 
-`bdk-test review` executes four resumable stages persisted under `<repro_dir>/.bdk-test/pipeline/`:
-
-1. **`recon`** — collects `git diff` stat/files, PR description (`pr_body`), existing review comments, open issues (via `gh`, skipped with `--offline`), and per-repo cross-run memory (`feedback/<repo>.json`).
-2. **`hunt`** — fans out three read-only angles in parallel (`repro`, `static-idioms`, `test-gaps`), validates structured JSON responses with bounded repair turns, and deduplicates findings.
-3. **`validate`** — runs two-band Jaccard `skip-reported` (`>= 0.60` auto-skipped, `0.20..0.60` fail-open to the validator), deterministically verifies `file:line` references against the worktree, and runs an independent adversarial validation pass.
-4. **`draft`** — calibrates the final action (`tACK`, `Comment`, or `Request changes`), renders `notes/pr-<N>-review.md` and `notes/pr-<N>-comments.md` (guarding GitHub ```` ```suggestion ```` blocks so prose is never emitted as a code patch), updates `bdk-test.json`, and records the audit in `feedback/<repo>.json`.
-
-### Custom providers (`--provider-config`)
-
-Define or override CLI providers in a TOML file:
-
-```toml
-[providers.my-agent]
-command = "codex"
-args = ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "-"]
-timeout_secs = 360
-max_repair_turns = 2
-```
-
-## Rust repro harness (`bdk-test-utils`)
-
-- **`TestenvHarness`** (default `bdk_testenv` feature): spins up an isolated regtest `bitcoind` via `bdk_testenv`, supporting custom `bitcoind::Conf` flags and `BITCOIND_EXE`.
-- **`CliRunner`**: runs `bdk-cli` commands with structured stdout/stderr/JSON capture and negative-assertion helpers (`expect_fail`).
-
-## Environment variables
-
-| Variable | Purpose |
-|---|---|
-| `BDK_WALLET_REPO`, `BDK_REPO`, `BDK_TX_REPO`, `BDK_CLI_REPO` | Paths to local BDK checkouts (never mutated) |
-| `BDK_REPRO_DIR` | Default `--repro-dir` |
-| `BDK_TEST_FORMAT` | Default `--format` (`text` or `json`) |
-| `BITCOIND_EXE` | Optional pre-installed `bitcoind` binary for `bdk-test-utils` |
-
-## Development & checks
+## Development
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+# Optional integration example; needs bitcoind
+BITCOIND_EXE=/absolute/path/to/bitcoind \
+  cargo test --manifest-path examples/wallet-regtest/rust-repro/Cargo.toml
 ```
 
 ## License
