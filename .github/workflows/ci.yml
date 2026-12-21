@@ -6,59 +6,20 @@ on:
   pull_request:
 
 jobs:
-  shell-checks:
+  rust-workspace:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify required tools (jq, shellcheck)
-        run: |
-          if ! command -v jq >/dev/null 2>&1 || ! command -v shellcheck >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y jq shellcheck
-          fi
-          command -v jq
-          command -v shellcheck
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
-      - name: Run shellcheck
-        run: shellcheck -x lib.sh bdk-test
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Run syntax checks
-        run: |
-          bash -n lib.sh
-          bash -n bdk-test
-          bash -n config
-          bash -n tests/test_lib.sh
-          bash -n tests/test_cli.sh
-          bash -n scaffold/repro.sh
-          bash -n scaffold/repro-bdk.sh
-          bash -n scaffold/repro-bdk-tx.sh
-          bash -n scaffold/repro-bdk-cli.sh
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run library self-tests (without bc)
-        run: |
-          NO_BC_BIN="$(mktemp -d)"
-          for tool in bash env awk sed grep head tr rm mkdir mktemp cat printf date git jq curl sleep dirname basename cp mv chmod touch ln readlink; do
-            if p="$(command -v "$tool" 2>/dev/null)"; then
-              ln -sf "$p" "$NO_BC_BIN/$tool"
-            fi
-          done
-          PATH="$NO_BC_BIN" bash tests/test_lib.sh
-          rm -rf "$NO_BC_BIN"
-
-      - name: Run CLI contract tests
-        run: bash tests/test_cli.sh
-
-  rust-checks:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check bdk-test-utils (default features)
-        run: cargo check --manifest-path rust/bdk-test-utils/Cargo.toml
-
-      - name: Check bdk-test-utils (all features)
-        run: cargo check --manifest-path rust/bdk-test-utils/Cargo.toml --all-features
-
-      - name: Test bdk-test-utils
-        run: cargo test --manifest-path rust/bdk-test-utils/Cargo.toml
+      - name: Run workspace tests
+        run: cargo test --workspace
