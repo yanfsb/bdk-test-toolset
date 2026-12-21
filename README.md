@@ -67,6 +67,8 @@ BDK_WALLET_REPO=/path/to/bdk_wallet \
 
 `review` runs `recon` → parallel `hunt` → `validate` → `draft`. It can use a supported local agent CLI or a custom provider configuration. The review pipeline is optional; ordinary repros do not require an agent.
 
+The v2 of this toolset was inspired by [fee1dead](https://github.com/erickcestari/fee1dead), created by [Erick Cestari](https://github.com/erickcestari). Thanks for the inspiration and for sharing your work.
+
 ```bash
 ./target/release/bdk-test \
   --repro-dir reviews/bdk_wallet-pr611 \
