@@ -57,7 +57,7 @@ pub struct PrTarget {
     pub repro_dir: PathBuf,
 }
 
-/// AI-slop rating required by `bdk-reviews` contract.
+/// AI-slop rating recorded in review notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AiSlop {

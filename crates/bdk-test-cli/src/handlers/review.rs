@@ -42,7 +42,8 @@ pub struct ReviewCmd {
     #[arg(long)]
     pub worktree: Option<PathBuf>,
 
-    /// Optional base commit SHA (defaults to `HEAD~1` or `unknown`).
+    /// Base commit for the PR diff. Defaults to the merge base with the PR's GitHub base branch.
+    /// Required with --offline.
     #[arg(long)]
     pub base_sha: Option<String>,
 
@@ -59,7 +60,7 @@ fn git_rev_parse(dir: &Path, rev: &str) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["rev-parse", rev])
+        .args(["rev-parse", "--verify", rev])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -71,6 +72,116 @@ fn git_rev_parse(dir: &Path, rev: &str) -> Option<String> {
     } else {
         Some(sha)
     }
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> Result<String, CliError> {
+    let output = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    if !output.status.success() {
+        return Err(CliError::CommandFailed {
+            command: format!("git -C {} {}", dir.display(), args.join(" ")),
+            exit_code: output.status.code().unwrap_or(1),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn resolve_base_sha(
+    repo: BdkRepo,
+    pr: u64,
+    worktree_path: &Path,
+    head_sha: &str,
+    requested_base: Option<&str>,
+    offline: bool,
+) -> Result<String, CliError> {
+    if let Some(requested_base) = requested_base {
+        return git_rev_parse(worktree_path, &format!("{requested_base}^{{commit}}")).ok_or_else(
+            || {
+                CliError::InvalidArgument(format!(
+                    "base commit '{requested_base}' is not available in {}",
+                    worktree_path.display()
+                ))
+            },
+        );
+    }
+
+    if offline {
+        return Err(CliError::InvalidArgument(
+            "offline review requires --base-sha <commit>; the PR base cannot be resolved without GitHub metadata".to_string(),
+        ));
+    }
+
+    let pr_text = pr.to_string();
+    let slug = repo.github_slug();
+    let output = Command::new("gh")
+        .args([
+            "pr",
+            "view",
+            &pr_text,
+            "--repo",
+            &slug,
+            "--json",
+            "baseRefName,baseRefOid",
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(CliError::CommandFailed {
+            command: format!("gh pr view {pr_text} --repo {slug} --json baseRefName,baseRefOid"),
+            exit_code: output.status.code().unwrap_or(1),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        });
+    }
+
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let base_ref_name = metadata
+        .get("baseRefName")
+        .and_then(serde_json::Value::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| {
+            CliError::InvalidArgument(format!(
+                "GitHub did not return a base branch for {slug} PR {pr}"
+            ))
+        })?;
+    let base_ref_oid = metadata
+        .get("baseRefOid")
+        .and_then(serde_json::Value::as_str)
+        .filter(|sha| !sha.is_empty())
+        .ok_or_else(|| {
+            CliError::InvalidArgument(format!(
+                "GitHub did not return a base commit for {slug} PR {pr}"
+            ))
+        })?;
+
+    let base_commit = if let Some(local_base) =
+        git_rev_parse(worktree_path, &format!("{base_ref_oid}^{{commit}}"))
+    {
+        local_base
+    } else {
+        let remote_url = format!("https://github.com/{slug}.git");
+        let exact_fetch = git_output(
+            worktree_path,
+            &["fetch", "--no-tags", &remote_url, base_ref_oid],
+        );
+        let fetched_exact = exact_fetch
+            .ok()
+            .and_then(|_| git_rev_parse(worktree_path, "FETCH_HEAD"));
+        if let Some(fetched_exact) = fetched_exact.filter(|sha| sha == base_ref_oid) {
+            fetched_exact
+        } else {
+            git_output(
+                worktree_path,
+                &["fetch", "--no-tags", &remote_url, base_ref_name],
+            )?;
+            git_rev_parse(worktree_path, &format!("{base_ref_oid}^{{commit}}"))
+                .ok_or_else(|| {
+                    CliError::InvalidArgument(format!(
+                        "GitHub base commit {base_ref_oid} for {slug} PR {pr} is not available after fetching '{base_ref_name}'"
+                    ))
+                })?
+        }
+    };
+
+    git_output(worktree_path, &["merge-base", head_sha, &base_commit])
 }
 
 fn build_provider(
@@ -123,11 +234,14 @@ impl AppCommand for ReviewCmd {
             .clone()
             .or_else(|| git_rev_parse(&worktree_path, "HEAD"))
             .unwrap_or_else(|| "HEAD".to_string());
-        let base_sha = self
-            .base_sha
-            .clone()
-            .or_else(|| git_rev_parse(&worktree_path, "HEAD~1"))
-            .unwrap_or_else(|| "HEAD".to_string());
+        let base_sha = resolve_base_sha(
+            bdk_repo,
+            self.pr,
+            &worktree_path,
+            &head_sha,
+            self.base_sha.as_deref(),
+            self.offline,
+        )?;
 
         let pr_url = format!(
             "https://github.com/{}/pull/{}",

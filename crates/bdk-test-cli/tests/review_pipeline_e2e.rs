@@ -2,7 +2,8 @@ use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
 use tempfile::TempDir;
 
 fn bdk_test_cmd() -> Command {
@@ -14,15 +15,29 @@ fn parse_json_stdout(bytes: &[u8]) -> Value {
     serde_json::from_str(&text).unwrap_or_else(|err| panic!("invalid JSON ({err}): {text}"))
 }
 
+fn workspace_head() -> (PathBuf, String) {
+    let worktree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = StdCommand::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("read workspace HEAD");
+    assert!(output.status.success(), "git rev-parse HEAD failed");
+    let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (worktree, head)
+}
+
 #[test]
 fn review_then_run_then_verify_passes_exit_gate_and_resumes_idempotently() {
     let tmp = TempDir::new().expect("tempdir");
     let repro_dir = tmp.path().join("reviews/bdk-tx-pr47");
+    let (worktree, base_sha) = workspace_head();
 
     // 1. Scaffold repro
     bdk_test_cmd()
         .current_dir(tmp.path())
-        .args(["new", "bdk-tx", "47", "--rust"])
+        .args(["new", "bdk-tx", "47"])
         .assert()
         .success();
 
@@ -38,6 +53,10 @@ fn review_then_run_then_verify_passes_exit_gate_and_resumes_idempotently() {
             "--provider",
             "mock",
             "--offline",
+            "--worktree",
+            worktree.to_str().expect("utf8"),
+            "--base-sha",
+            &base_sha,
             "--format",
             "json",
         ])
@@ -68,6 +87,10 @@ fn review_then_run_then_verify_passes_exit_gate_and_resumes_idempotently() {
             "--provider",
             "mock",
             "--offline",
+            "--worktree",
+            worktree.to_str().expect("utf8"),
+            "--base-sha",
+            &base_sha,
             "--resume",
             "--format",
             "json",
@@ -85,7 +108,14 @@ fn review_then_run_then_verify_passes_exit_gate_and_resumes_idempotently() {
         serde_json::json!(["recon", "hunt", "validate", "draft"])
     );
 
-    // 4. Run repro and verify exit gate passes on pipeline-generated notes
+    // 4. Replace the intentional scaffold TODO with a test body for the CLI run test.
+    fs::write(
+        repro_dir.join("rust-repro/src/main.rs"),
+        "#[test]\nfn repro_runs_under_the_cli() { assert_eq!(2 + 2, 4); }\n",
+    )
+    .expect("replace scaffold test");
+
+    // 5. Run repro and verify exit gate passes on pipeline-generated notes
     let report_path = repro_dir.join(".bdk-test/run.json");
     bdk_test_cmd()
         .current_dir(tmp.path())
@@ -128,6 +158,22 @@ fn review_with_toml_cli_provider_recovers_via_repair_turn_and_requests_changes()
     let repro_dir = tmp.path().join("repro-pr47");
     fs::create_dir_all(worktree.join("src")).expect("mkdir src");
     fs::create_dir_all(&repro_dir).expect("mkdir repro");
+    let run_git = |args: &[&str]| {
+        let output = StdCommand::new("git")
+            .current_dir(&worktree)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
 
     // Target source file with 10 lines so file:line verification succeeds on lines 3-5.
     fs::write(
@@ -135,6 +181,9 @@ fn review_with_toml_cli_provider_recovers_via_repair_turn_and_requests_changes()
         "fn line1() {}\nfn line2() {}\nfn line3() {}\nfn line4() {}\nfn line5() {}\n",
     )
     .expect("write src");
+    run_git(&["add", "src/selector.rs"]);
+    run_git(&["commit", "--no-gpg-sign", "-m", "add test source"]);
+    let base_sha = run_git(&["rev-parse", "HEAD"]);
 
     // Scripted fake agent CLI that returns malformed JSON on the first hunt call,
     // triggering a repair turn, then returns a blocking finding with a suggestion.
@@ -230,6 +279,8 @@ max_repair_turns = 2
             "--worktree",
             worktree.to_str().expect("utf8"),
             "--offline",
+            "--base-sha",
+            &base_sha,
             "--format",
             "json",
         ])
@@ -254,4 +305,214 @@ max_repair_turns = 2
     assert!(comments.contains("3-5"));
     assert!(comments.contains("```suggestion"));
     assert!(comments.contains("fn line3_fixed() {}"));
+}
+
+#[test]
+fn review_uses_the_pr_merge_base_and_invalidates_resume_when_base_changes() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo = tmp.path().join("wallet");
+    let repro_dir = tmp.path().join("repro");
+    let fake_bin = tmp.path().join("bin");
+    fs::create_dir_all(&repo).expect("mkdir repo");
+    fs::create_dir_all(&repro_dir).expect("mkdir repro");
+    fs::create_dir_all(&fake_bin).expect("mkdir bin");
+
+    let run_git = |args: &[&str]| {
+        let output = StdCommand::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
+    run_git(&["branch", "-M", "main"]);
+    fs::write(repo.join("base.txt"), "base\n").expect("write base");
+    run_git(&["add", "base.txt"]);
+    run_git(&["commit", "--no-gpg-sign", "-m", "base"]);
+    let merge_base = run_git(&["rev-parse", "HEAD"]);
+
+    run_git(&["switch", "-c", "pull-request"]);
+    fs::write(repo.join("first.txt"), "first\n").expect("write first");
+    run_git(&["add", "first.txt"]);
+    run_git(&["commit", "--no-gpg-sign", "-m", "first PR commit"]);
+    let first_pr_commit = run_git(&["rev-parse", "HEAD"]);
+    fs::write(repo.join("second.txt"), "second\n").expect("write second");
+    run_git(&["add", "second.txt"]);
+    run_git(&["commit", "--no-gpg-sign", "-m", "second PR commit"]);
+
+    run_git(&["switch", "main"]);
+    fs::write(repo.join("base-branch-only.txt"), "base branch\n").expect("write base-branch-only");
+    run_git(&["add", "base-branch-only.txt"]);
+    run_git(&["commit", "--no-gpg-sign", "-m", "advance base branch"]);
+    let pr_base_tip = run_git(&["rev-parse", "HEAD"]);
+    run_git(&["switch", "pull-request"]);
+
+    let upstream = tmp.path().join("upstream.git");
+    let upstream_init = StdCommand::new("git")
+        .current_dir(tmp.path())
+        .args(["init", "--bare", upstream.to_str().expect("utf8")])
+        .output()
+        .expect("create bare upstream");
+    assert!(
+        upstream_init.status.success(),
+        "create bare upstream failed"
+    );
+    run_git(&["push", upstream.to_str().expect("utf8"), "main:main"]);
+
+    let worktree = tmp.path().join("pr-worktree");
+    let clone = StdCommand::new("git")
+        .current_dir(tmp.path())
+        .args([
+            "clone",
+            "--no-local",
+            "--single-branch",
+            "--branch",
+            "pull-request",
+            repo.to_str().expect("utf8"),
+            worktree.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("clone PR worktree");
+    assert!(clone.status.success(), "clone PR worktree failed");
+    let url_rewrite = format!("url.{}.insteadOf", upstream.display());
+    let config = StdCommand::new("git")
+        .current_dir(&worktree)
+        .args([
+            "config",
+            "--add",
+            &url_rewrite,
+            "https://github.com/bitcoindevkit/bdk_wallet.git",
+        ])
+        .output()
+        .expect("configure local upstream URL rewrite");
+    assert!(config.status.success(), "configure local upstream failed");
+    assert!(
+        StdCommand::new("git")
+            .current_dir(&worktree)
+            .args([
+                "rev-parse",
+                "--verify",
+                &format!("{pr_base_tip}^{{commit}}")
+            ])
+            .output()
+            .expect("check absent base commit")
+            .status
+            .code()
+            .is_some_and(|code| code != 0),
+        "the worktree should not have the reported base commit before fetch"
+    );
+
+    let gh = fake_bin.join("gh");
+    fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *baseRefName*) printf '%s\\n' '{{\"baseRefName\":\"main\",\"baseRefOid\":\"{pr_base_tip}\"}}' ;;\n  *'issue list'*) printf '%s\\n' '[]' ;;\n  *) printf '%s\\n' '{{\"body\":null,\"reviews\":[],\"comments\":[]}}' ;;\nesac\n"
+        ),
+    )
+    .expect("write fake gh");
+    let mut permissions = fs::metadata(&gh).expect("metadata").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&gh, permissions).expect("chmod gh");
+    let path = std::env::var_os("PATH").expect("PATH");
+    let mut path_parts = vec![fake_bin];
+    path_parts.extend(std::env::split_paths(&path));
+    let path = std::env::join_paths(path_parts).expect("join PATH");
+
+    let review_output = bdk_test_cmd()
+        .env("PATH", &path)
+        .args([
+            "--repro-dir",
+            repro_dir.to_str().expect("utf8"),
+            "review",
+            "bdk_wallet",
+            "611",
+            "--provider",
+            "mock",
+            "--worktree",
+            worktree.to_str().expect("utf8"),
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let review = parse_json_stdout(&review_output);
+    assert_eq!(review["base_sha"], merge_base);
+
+    let recon: Value = serde_json::from_slice(
+        &fs::read(repro_dir.join(".bdk-test/pipeline/recon.json")).expect("read recon"),
+    )
+    .expect("parse recon");
+    assert_eq!(
+        recon["changed_files"],
+        serde_json::json!(["first.txt", "second.txt"])
+    );
+
+    let resumed_output = bdk_test_cmd()
+        .env("PATH", &path)
+        .args([
+            "--repro-dir",
+            repro_dir.to_str().expect("utf8"),
+            "review",
+            "bdk_wallet",
+            "611",
+            "--provider",
+            "mock",
+            "--offline",
+            "--worktree",
+            worktree.to_str().expect("utf8"),
+            "--base-sha",
+            &first_pr_commit,
+            "--resume",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let resumed = parse_json_stdout(&resumed_output);
+    assert_eq!(
+        resumed["stages_executed"],
+        serde_json::json!(["recon", "hunt", "validate", "draft"])
+    );
+    assert_eq!(resumed["stages_resumed"], serde_json::json!([]));
+}
+
+#[test]
+fn offline_review_requires_an_explicit_base_commit() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repro_dir = tmp.path().join("repro");
+    fs::create_dir_all(&repro_dir).expect("mkdir repro");
+
+    bdk_test_cmd()
+        .args([
+            "--repro-dir",
+            repro_dir.to_str().expect("utf8"),
+            "review",
+            "bdk_wallet",
+            "611",
+            "--provider",
+            "mock",
+            "--offline",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .failure()
+        .stdout(predicates::str::contains(
+            "offline review requires --base-sha",
+        ));
 }

@@ -37,7 +37,7 @@ pub struct PipelineRunResult {
     pub stages_resumed: Vec<PipelineStage>,
 }
 
-/// Execute the 4-stage `fee1dead`-inspired review pipeline (`recon` -> `hunt` -> `validate` -> `draft`),
+/// Execute the staged review pipeline (`recon` -> `hunt` -> `validate` -> `draft`),
 /// persisting each stage's JSON output under `<repro_dir>/.bdk-test/pipeline/`.
 pub async fn run_pipeline(
     target: &PrTarget,
@@ -61,17 +61,25 @@ pub async fn run_pipeline(
     let mut stages_executed = Vec::new();
     let mut stages_resumed = Vec::new();
 
-    // Stage 1: recon
-    let recon: ReconOutput =
-        if let Some(cached) = try_load_stage(&pipeline_dir, PipelineStage::Recon, config.resume)? {
-            stages_resumed.push(PipelineStage::Recon);
-            cached
-        } else {
-            let out = recon::run_recon(target, &feedback_path, config.offline).await?;
-            save_stage(&pipeline_dir, PipelineStage::Recon, &out)?;
-            stages_executed.push(PipelineStage::Recon);
-            out
-        };
+    // Stage 1: recon. Cached downstream stages are only reusable for the exact same target.
+    let mut cached_recon = try_load_stage(&pipeline_dir, PipelineStage::Recon, config.resume)?;
+    if cached_recon
+        .as_ref()
+        .is_some_and(|cached: &ReconOutput| cached.target != *target)
+        || (config.resume && cached_recon.is_none())
+    {
+        clear_stage_files(&pipeline_dir)?;
+        cached_recon = None;
+    }
+    let recon: ReconOutput = if let Some(cached) = cached_recon {
+        stages_resumed.push(PipelineStage::Recon);
+        cached
+    } else {
+        let out = recon::run_recon(target, &feedback_path, config.offline).await?;
+        save_stage(&pipeline_dir, PipelineStage::Recon, &out)?;
+        stages_executed.push(PipelineStage::Recon);
+        out
+    };
 
     // Stage 2: hunt
     let hunt: HuntOutput =

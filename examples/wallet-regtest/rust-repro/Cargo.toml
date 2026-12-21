@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "bdk-wallet-regtest-example"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bdk-test-utils = { path = "../../../crates/bdk-test-utils", default-features = false }
+bdk_bitcoind_rpc = "0.22"
+bdk_wallet = "=3.2.1"
+
+[dev-dependencies]
+tempfile = "3"

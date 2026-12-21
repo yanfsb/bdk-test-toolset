@@ -1,9 +1,0 @@
-[package]
-name = "pr-{{PR_NAME}}-repro"
-version = "0.0.1"
-edition = "2021"
-
-[dependencies]
-bdk_wallet = { path = "{{BDK_WALLET_PATH}}" }
-bdk-test-utils = { path = "{{BDK_TEST_UTILS_PATH}}" }
-anyhow = "1"
