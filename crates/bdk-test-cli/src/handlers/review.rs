@@ -4,10 +4,11 @@ use crate::handlers::AppCommand;
 use crate::output::CommandOutput;
 use async_trait::async_trait;
 use bdk_review_engine::domain::{AiSlop, BdkRepo, PrTarget};
-use bdk_review_engine::pipeline::{run_pipeline, PipelineConfig};
+use bdk_review_engine::pipeline::hunt::HuntProviders;
+use bdk_review_engine::pipeline::{run_pipeline_with_providers, PipelineConfig, StageProviders};
 use bdk_review_engine::provider::cli::CliProvider;
 use bdk_review_engine::provider::mock::MockProvider;
-use bdk_review_engine::provider::{AgentProvider, ProviderConfig, ProvidersFile};
+use bdk_review_engine::provider::{AgentProvider, ProviderConfig, ProvidersFile, ReviewRole};
 use clap::Args;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ pub struct ReviewCmd {
     /// Upstream pull request number.
     pub pr: u64,
 
-    /// LLM provider identifier (claude, opencode, codex, codex-daybreak, cursor-agent, mock, or custom name in --provider-config).
+    /// LLM provider identifier (claude, opencode, codex, codex-daybreak, cursor-agent, grok, mock, or custom name in --provider-config).
     #[arg(long, default_value = "claude")]
     pub provider: String,
 
@@ -184,10 +185,14 @@ fn resolve_base_sha(
     git_output(worktree_path, &["merge-base", head_sha, &base_commit])
 }
 
+fn cli_for_role(cfg: &ProviderConfig, role: ReviewRole) -> Arc<dyn AgentProvider> {
+    Arc::new(CliProvider::new(cfg.for_role(role)))
+}
+
 fn build_provider(
     name: &str,
     config_path: Option<&Path>,
-) -> Result<(Arc<dyn AgentProvider>, usize), CliError> {
+) -> Result<(StageProviders, usize), CliError> {
     if name == "mock" && config_path.is_none() {
         let empty_findings = "```json\n{\"findings\":[]}\n```";
         let empty_validated = "```json\n{\"validated\":[]}\n```";
@@ -196,7 +201,7 @@ fn build_provider(
             .with_response(empty_findings)
             .with_response(empty_findings)
             .with_response(empty_findings);
-        return Ok((Arc::new(mock), 1));
+        return Ok((StageProviders::uniform(Arc::new(mock)), 1));
     }
 
     let cfg = if let Some(path) = config_path {
@@ -206,7 +211,17 @@ fn build_provider(
         ProviderConfig::preset(name)?
     };
     let max_repair_turns = cfg.max_repair_turns;
-    Ok((Arc::new(CliProvider::new(cfg)), max_repair_turns))
+    Ok((
+        StageProviders {
+            hunt: HuntProviders {
+                repro: cli_for_role(&cfg, ReviewRole::HuntRepro),
+                static_idioms: cli_for_role(&cfg, ReviewRole::HuntStaticIdioms),
+                test_gaps: cli_for_role(&cfg, ReviewRole::HuntTestGaps),
+            },
+            validate: cli_for_role(&cfg, ReviewRole::Validate),
+        },
+        max_repair_turns,
+    ))
 }
 
 #[async_trait]
@@ -220,7 +235,7 @@ impl AppCommand for ReviewCmd {
             .provider_config
             .as_deref()
             .map(|p| ctx.resolve_from_cwd(p));
-        let (provider, max_repair_turns) =
+        let (providers, max_repair_turns) =
             build_provider(&self.provider, provider_config_path.as_deref())?;
 
         let worktree_path = self
@@ -273,7 +288,7 @@ impl AppCommand for ReviewCmd {
             ai_slop: AiSlop::Low,
         };
 
-        let result = run_pipeline(&target, provider, &pipeline_cfg).await?;
+        let result = run_pipeline_with_providers(&target, providers, &pipeline_cfg).await?;
 
         let stages_executed: Vec<&str> =
             result.stages_executed.iter().map(|s| s.as_str()).collect();

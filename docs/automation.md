@@ -38,7 +38,7 @@ bdk-test --repro-dir reviews/bdk_wallet-pr611 verify \
 - `checkout` fetches a PR head to a detached worktree; it does not switch or reset the existing checkout.
 - `run` executes `rust-repro/Cargo.toml`, with a legacy `repro.sh` fallback. It writes schema-v2 run-report JSON when `--report` is provided and preserves the repro's exit code.
 - `verify` checks the manifest, review notes, and an optional or required schema-v2 report. It is a deterministic artifact gate; it does not run a separate lint command.
-- `review` runs `recon`, parallel `hunt`, adversarial `validate`, and `draft`. It writes resumable JSON artifacts under `.bdk-test/pipeline/` and cross-run feedback under `.bdk-test/feedback/`.
+- `review` runs `recon`, parallel `hunt`, adversarial `validate`, and `draft`. It writes resumable JSON artifacts under `.bdk-test/pipeline/` and cross-run feedback under `.bdk-test/feedback/`. Provider presets, including `grok`, are documented in [review.md](review.md).
 
 Supported `<repo>` values are `bdk_wallet`, `bdk`, `bdk-tx`, and `bdk-cli`.
 

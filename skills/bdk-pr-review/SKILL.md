@@ -57,7 +57,7 @@ Keep these artifacts separate inside `reviews/<repo>-pr<N>/`:
 ### Option A: Staged multi-agent pipeline (`bdk-test review`)
 
 When a supported CLI provider (`codex-daybreak`, `codex`, `claude`, `opencode`,
-`cursor-agent`, or a custom `--provider-config`) is available:
+`cursor-agent`, `grok`, or a custom `--provider-config`) is available:
 
 ```bash
 bdk-test --repro-dir reviews/<repo>-pr<N> \

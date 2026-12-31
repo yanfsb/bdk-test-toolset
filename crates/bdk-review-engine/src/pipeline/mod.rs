@@ -7,6 +7,7 @@ use crate::domain::{
     AiSlop, DraftOutput, HuntOutput, PipelineStage, PrTarget, ReconOutput, ValidateOutput,
 };
 use crate::error::{EngineError, Result};
+use crate::pipeline::hunt::HuntProviders;
 use crate::provider::AgentProvider;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -26,6 +27,22 @@ pub struct PipelineConfig {
     pub ai_slop: AiSlop,
 }
 
+/// Providers for stages that invoke an agent. Recon and draft stay engine-owned.
+#[derive(Clone)]
+pub struct StageProviders {
+    pub hunt: HuntProviders,
+    pub validate: Arc<dyn AgentProvider>,
+}
+
+impl StageProviders {
+    pub fn uniform(provider: Arc<dyn AgentProvider>) -> Self {
+        Self {
+            hunt: HuntProviders::uniform(Arc::clone(&provider)),
+            validate: provider,
+        }
+    }
+}
+
 /// Complete outputs and execution metadata from a pipeline run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineRunResult {
@@ -42,6 +59,15 @@ pub struct PipelineRunResult {
 pub async fn run_pipeline(
     target: &PrTarget,
     provider: Arc<dyn AgentProvider>,
+    config: &PipelineConfig,
+) -> Result<PipelineRunResult> {
+    run_pipeline_with_providers(target, StageProviders::uniform(provider), config).await
+}
+
+/// Execute the staged review pipeline with per-role agent providers.
+pub async fn run_pipeline_with_providers(
+    target: &PrTarget,
+    providers: StageProviders,
     config: &PipelineConfig,
 ) -> Result<PipelineRunResult> {
     let pipeline_dir = target.repro_dir.join(".bdk-test").join("pipeline");
@@ -87,9 +113,9 @@ pub async fn run_pipeline(
             stages_resumed.push(PipelineStage::Hunt);
             cached
         } else {
-            let out = hunt::run_hunt(
+            let out = hunt::run_hunt_with_providers(
                 &recon,
-                Arc::clone(&provider),
+                providers.hunt.clone(),
                 &pipeline_dir,
                 config.max_repair_turns,
             )
@@ -109,7 +135,7 @@ pub async fn run_pipeline(
         let out = validate::run_validate(
             &recon,
             &hunt,
-            provider.as_ref(),
+            providers.validate.as_ref(),
             &pipeline_dir,
             config.max_repair_turns,
         )

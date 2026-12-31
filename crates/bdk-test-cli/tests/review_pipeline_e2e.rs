@@ -492,6 +492,206 @@ fn review_uses_the_pr_merge_base_and_invalidates_resume_when_base_changes() {
 }
 
 #[test]
+fn review_grok_preset_passes_readonly_flags_and_per_role_models() {
+    let tmp = TempDir::new().expect("tempdir");
+    let worktree = tmp.path().join("wt-bdk-tx");
+    let repro_dir = tmp.path().join("repro-pr47");
+    let fake_bin = tmp.path().join("bin");
+    fs::create_dir_all(worktree.join("src")).expect("mkdir src");
+    fs::create_dir_all(&repro_dir).expect("mkdir repro");
+    fs::create_dir_all(&fake_bin).expect("mkdir bin");
+
+    let run_git = |args: &[&str]| {
+        let output = StdCommand::new("git")
+            .current_dir(&worktree)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
+    fs::write(worktree.join("src/lib.rs"), "pub fn add() {}\n").expect("write src");
+    run_git(&["add", "src/lib.rs"]);
+    run_git(&["commit", "--no-gpg-sign", "-m", "add test source"]);
+    let base_sha = run_git(&["rev-parse", "HEAD"]);
+
+    let argv_log = tmp.path().join("grok-argv.log");
+    let grok = fake_bin.join("grok");
+    fs::write(
+        &grok,
+        format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+{{
+  printf 'BEGIN\n'
+  printf '%s\n' "$@"
+  printf 'END\n'
+}} >> "{log}"
+prompt=""
+prev=""
+for arg in "$@"; do
+  if [[ "$prev" == "-p" ]]; then
+    prompt="$arg"
+  fi
+  prev="$arg"
+done
+if [[ "$prompt" == *"Stage: validate"* ]]; then
+  cat <<'EOF'
+```json
+{{
+  "validated": [
+    {{
+      "finding_id": "G1",
+      "verdict": "needs_review",
+      "reason": "Recorded for the grok preset test."
+    }}
+  ]
+}}
+```
+EOF
+  exit 0
+fi
+if [[ "$prompt" == *"Hunt Angle: repro"* ]]; then
+  cat <<'EOF'
+```json
+{{
+  "findings": [
+    {{
+      "id": "G1",
+      "title": "Sample finding",
+      "angle": "repro",
+      "severity": "informative",
+      "location": {{ "file": "src/lib.rs", "start_line": 1, "end_line": 1 }},
+      "summary": "Used to exercise validate.",
+      "evidence": "src/lib.rs:1",
+      "introduced_by_pr": true,
+      "suggestion": null
+    }}
+  ]
+}}
+```
+EOF
+  exit 0
+fi
+cat <<'EOF'
+```json
+{{"findings":[]}}
+```
+EOF
+"#,
+            log = argv_log.display()
+        ),
+    )
+    .expect("write fake grok");
+    let mut perms = fs::metadata(&grok).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&grok, perms).expect("chmod grok");
+
+    let provider_toml = tmp.path().join("providers.toml");
+    fs::write(
+        &provider_toml,
+        r#"
+[providers.grok]
+command = "grok"
+args = [
+  "--no-auto-update",
+  "--output-format", "plain",
+  "--permission-mode", "dontAsk",
+  "--allow", "Read",
+  "--allow", "Grep",
+  "--sandbox", "read-only",
+  "-p", "{prompt}",
+]
+model = "grok-default"
+
+[providers.grok.models]
+hunt_repro = "grok-repro"
+hunt_static_idioms = "grok-static"
+hunt_test_gaps = "grok-tests"
+validate = "grok-validate"
+"#,
+    )
+    .expect("write providers.toml");
+
+    let path = std::env::var_os("PATH").expect("PATH");
+    let mut path_parts = vec![fake_bin];
+    path_parts.extend(std::env::split_paths(&path));
+    let path = std::env::join_paths(path_parts).expect("join PATH");
+
+    bdk_test_cmd()
+        .env("PATH", &path)
+        .args([
+            "--repro-dir",
+            repro_dir.to_str().expect("utf8"),
+            "review",
+            "bdk-tx",
+            "47",
+            "--provider",
+            "grok",
+            "--provider-config",
+            provider_toml.to_str().expect("utf8"),
+            "--worktree",
+            worktree.to_str().expect("utf8"),
+            "--offline",
+            "--base-sha",
+            &base_sha,
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success();
+
+    let log = fs::read_to_string(&argv_log).expect("argv log");
+    let invocations: Vec<Vec<&str>> = log
+        .split("BEGIN\n")
+        .filter(|chunk| !chunk.trim().is_empty())
+        .map(|chunk| {
+            chunk
+                .split("END\n")
+                .next()
+                .unwrap_or("")
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect()
+        })
+        .collect();
+    assert!(
+        invocations.len() >= 3,
+        "expected hunt calls through fake grok, got {}",
+        invocations.len()
+    );
+
+    for args in &invocations {
+        assert!(args.contains(&"--permission-mode"), "{args:?}");
+        assert!(args.contains(&"dontAsk"), "{args:?}");
+        assert!(args.contains(&"--sandbox"), "{args:?}");
+        assert!(args.contains(&"read-only"), "{args:?}");
+        assert!(args.contains(&"-p"), "{args:?}");
+        assert!(!args.contains(&"--always-approve"), "{args:?}");
+    }
+
+    let models: Vec<&str> = invocations
+        .iter()
+        .filter_map(|args| {
+            args.windows(2)
+                .find(|pair| pair[0] == "--model")
+                .map(|pair| pair[1])
+        })
+        .collect();
+    assert!(models.contains(&"grok-repro"), "{models:?}");
+    assert!(models.contains(&"grok-static"), "{models:?}");
+    assert!(models.contains(&"grok-tests"), "{models:?}");
+    assert!(models.contains(&"grok-validate"), "{models:?}");
+}
+
+#[test]
 fn offline_review_requires_an_explicit_base_commit() {
     let tmp = TempDir::new().expect("tempdir");
     let repro_dir = tmp.path().join("repro");
