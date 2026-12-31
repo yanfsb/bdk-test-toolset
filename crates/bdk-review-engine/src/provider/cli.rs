@@ -259,6 +259,8 @@ mod tests {
             args: vec![],
             timeout_secs: 10,
             max_repair_turns: 0,
+            model: None,
+            models: Default::default(),
         };
         let provider = CliProvider::new(cfg);
 
@@ -291,6 +293,8 @@ mod tests {
             args: vec!["%s".to_string(), "{prompt}".to_string()],
             timeout_secs: 10,
             max_repair_turns: 0,
+            model: None,
+            models: Default::default(),
         };
         let provider = CliProvider::new(cfg);
 
@@ -310,6 +314,8 @@ mod tests {
             args: vec!["5".to_string()],
             timeout_secs: 1,
             max_repair_turns: 0,
+            model: None,
+            models: Default::default(),
         };
         let provider = CliProvider::new(cfg);
 
@@ -335,6 +341,8 @@ mod tests {
             args: vec!["-c".to_string(), "echo boom >&2; exit 42".to_string()],
             timeout_secs: 10,
             max_repair_turns: 0,
+            model: None,
+            models: Default::default(),
         };
         let provider = CliProvider::new(cfg);
 

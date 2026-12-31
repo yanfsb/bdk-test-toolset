@@ -39,7 +39,7 @@ bdk-test --repro-dir reviews/bdk_wallet-pr611 verify --require-run-report
 bdk-test --repro-dir reviews/bdk_wallet-pr611 review bdk_wallet 611 --provider codex-daybreak
 ```
 
-See [docs/authoring.md](docs/authoring.md) for the full repro workflow (including offline reviews) and [docs/automation.md](docs/automation.md) for CLI flags, JSON output, and side effects.
+See [docs/authoring.md](docs/authoring.md) for the full repro workflow (including offline reviews), [docs/automation.md](docs/automation.md) for CLI flags, JSON output, and side effects, and [docs/review.md](docs/review.md) for review providers, including the `grok` preset.
 
 ## Workspace
 

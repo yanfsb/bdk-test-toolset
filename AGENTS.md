@@ -9,7 +9,7 @@
 - `examples/wallet-regtest` is a standalone integration-test package. It is deliberately not in the default workspace because it starts a disposable local `bitcoind` process.
 - The workspace MSRV is Rust 1.89. Keep package metadata and generated repro manifests consistent with `Cargo.toml`.
 - **Never reset or switch branches in a user's existing BDK checkout.** `bdk-test checkout <repo> <pr>` fetches a PR head into a detached worktree.
-- Built-in `codex` and `codex-daybreak` hunt providers use read-only Codex sandboxes. External providers are still user-configured local programs and must be reviewed before use.
+- Built-in `codex` and `codex-daybreak` hunt providers use read-only Codex sandboxes. The built-in `grok` preset uses `--permission-mode dontAsk` and `--sandbox read-only`. External providers are still user-configured local programs and must be reviewed before use.
 
 ## Key commands
 

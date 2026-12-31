@@ -12,6 +12,24 @@ struct HuntAngleResponse {
     findings: Vec<Finding>,
 }
 
+/// Per-angle hunt providers. Each hunter may use a different model.
+#[derive(Clone)]
+pub struct HuntProviders {
+    pub repro: Arc<dyn AgentProvider>,
+    pub static_idioms: Arc<dyn AgentProvider>,
+    pub test_gaps: Arc<dyn AgentProvider>,
+}
+
+impl HuntProviders {
+    pub fn uniform(provider: Arc<dyn AgentProvider>) -> Self {
+        Self {
+            repro: Arc::clone(&provider),
+            static_idioms: Arc::clone(&provider),
+            test_gaps: provider,
+        }
+    }
+}
+
 /// Stage 2 (`hunt`): run all three narrow hunt angles concurrently and deduplicate findings.
 pub async fn run_hunt(
     recon: &ReconOutput,
@@ -19,24 +37,40 @@ pub async fn run_hunt(
     pipeline_dir: &Path,
     max_repair_turns: usize,
 ) -> Result<HuntOutput> {
+    run_hunt_with_providers(
+        recon,
+        HuntProviders::uniform(provider),
+        pipeline_dir,
+        max_repair_turns,
+    )
+    .await
+}
+
+/// Stage 2 (`hunt`) with a distinct provider for each hunt angle.
+pub async fn run_hunt_with_providers(
+    recon: &ReconOutput,
+    providers: HuntProviders,
+    pipeline_dir: &Path,
+    max_repair_turns: usize,
+) -> Result<HuntOutput> {
     let repro_task = spawn_angle(
         recon.clone(),
         HuntAngle::Repro,
-        Arc::clone(&provider),
+        providers.repro,
         pipeline_dir.to_path_buf(),
         max_repair_turns,
     );
     let static_task = spawn_angle(
         recon.clone(),
         HuntAngle::StaticIdioms,
-        Arc::clone(&provider),
+        providers.static_idioms,
         pipeline_dir.to_path_buf(),
         max_repair_turns,
     );
     let tests_task = spawn_angle(
         recon.clone(),
         HuntAngle::TestGaps,
-        provider,
+        providers.test_gaps,
         pipeline_dir.to_path_buf(),
         max_repair_turns,
     );

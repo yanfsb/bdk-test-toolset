@@ -21,6 +21,37 @@ fn default_max_repair_turns() -> usize {
     DEFAULT_MAX_REPAIR_TURNS
 }
 
+/// Pipeline role used when selecting a per-role model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewRole {
+    Recon,
+    HuntRepro,
+    HuntStaticIdioms,
+    HuntTestGaps,
+    Validate,
+    Draft,
+}
+
+/// Optional per-role model overrides. Unset roles fall back to `model`, then
+/// the CLI default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleModels {
+    #[serde(default)]
+    pub recon: Option<String>,
+    #[serde(default)]
+    pub hunt: Option<String>,
+    #[serde(default)]
+    pub hunt_repro: Option<String>,
+    #[serde(default)]
+    pub hunt_static_idioms: Option<String>,
+    #[serde(default)]
+    pub hunt_test_gaps: Option<String>,
+    #[serde(default)]
+    pub validate: Option<String>,
+    #[serde(default)]
+    pub draft: Option<String>,
+}
+
 /// Configuration for a CLI-backed agent provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -33,6 +64,12 @@ pub struct ProviderConfig {
     pub timeout_secs: u64,
     #[serde(default = "default_max_repair_turns")]
     pub max_repair_turns: usize,
+    /// Default model id passed as `--model` when set.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Per-role model ids. Existing configs that omit this table stay valid.
+    #[serde(default)]
+    pub models: RoleModels,
 }
 
 impl ProviderConfig {
@@ -49,6 +86,8 @@ impl ProviderConfig {
                 ],
                 timeout_secs: DEFAULT_TIMEOUT_SECS,
                 max_repair_turns: DEFAULT_MAX_REPAIR_TURNS,
+                model: None,
+                models: RoleModels::default(),
             }),
             "opencode" => Ok(Self {
                 name: "opencode".to_string(),
@@ -56,6 +95,8 @@ impl ProviderConfig {
                 args: vec!["run".to_string()],
                 timeout_secs: DEFAULT_TIMEOUT_SECS,
                 max_repair_turns: DEFAULT_MAX_REPAIR_TURNS,
+                model: None,
+                models: RoleModels::default(),
             }),
             "codex" => Ok(Self {
                 name: "codex".to_string(),
@@ -69,6 +110,8 @@ impl ProviderConfig {
                 ],
                 timeout_secs: DEFAULT_TIMEOUT_SECS,
                 max_repair_turns: DEFAULT_MAX_REPAIR_TURNS,
+                model: None,
+                models: RoleModels::default(),
             }),
             "codex-daybreak" => Ok(Self {
                 name: "codex-daybreak".to_string(),
@@ -84,6 +127,8 @@ impl ProviderConfig {
                 ],
                 timeout_secs: DEFAULT_TIMEOUT_SECS,
                 max_repair_turns: DEFAULT_MAX_REPAIR_TURNS,
+                model: None,
+                models: RoleModels::default(),
             }),
             "cursor-agent" => Ok(Self {
                 name: "cursor-agent".to_string(),
@@ -95,9 +140,108 @@ impl ProviderConfig {
                 ],
                 timeout_secs: DEFAULT_TIMEOUT_SECS,
                 max_repair_turns: DEFAULT_MAX_REPAIR_TURNS,
+                model: None,
+                models: RoleModels::default(),
+            }),
+            "grok" => Ok(Self {
+                name: "grok".to_string(),
+                command: "grok".to_string(),
+                args: vec![
+                    "--no-auto-update".to_string(),
+                    "--output-format".to_string(),
+                    "plain".to_string(),
+                    "--permission-mode".to_string(),
+                    "dontAsk".to_string(),
+                    "--allow".to_string(),
+                    "Read".to_string(),
+                    "--allow".to_string(),
+                    "Grep".to_string(),
+                    "--sandbox".to_string(),
+                    "read-only".to_string(),
+                    "-p".to_string(),
+                    "{prompt}".to_string(),
+                ],
+                timeout_secs: DEFAULT_TIMEOUT_SECS,
+                max_repair_turns: DEFAULT_MAX_REPAIR_TURNS,
+                model: None,
+                models: RoleModels::default(),
             }),
             other => Err(EngineError::UnknownProvider(other.to_string())),
         }
+    }
+
+    /// Model id selected for `role`, falling back to hunt-wide and default model.
+    pub fn model_for_role(&self, role: ReviewRole) -> Option<&str> {
+        let specific = match role {
+            ReviewRole::Recon => self.models.recon.as_deref(),
+            ReviewRole::HuntRepro => self
+                .models
+                .hunt_repro
+                .as_deref()
+                .or(self.models.hunt.as_deref()),
+            ReviewRole::HuntStaticIdioms => self
+                .models
+                .hunt_static_idioms
+                .as_deref()
+                .or(self.models.hunt.as_deref()),
+            ReviewRole::HuntTestGaps => self
+                .models
+                .hunt_test_gaps
+                .as_deref()
+                .or(self.models.hunt.as_deref()),
+            ReviewRole::Validate => self.models.validate.as_deref(),
+            ReviewRole::Draft => self.models.draft.as_deref(),
+        };
+        specific.or(self.model.as_deref())
+    }
+
+    /// Clone this config and apply the model selected for `role`.
+    pub fn for_role(&self, role: ReviewRole) -> Self {
+        let mut cfg = self.clone();
+        if let Some(model) = self.model_for_role(role) {
+            cfg.set_model_arg(model);
+        }
+        cfg
+    }
+
+    /// Value currently passed after `--model` or `-m`, if any.
+    pub fn model_flag(&self) -> Option<&str> {
+        self.args.windows(2).find_map(|pair| {
+            if pair[0] == "--model" || pair[0] == "-m" {
+                Some(pair[1].as_str())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn set_model_arg(&mut self, model: &str) {
+        let mut stripped = Vec::with_capacity(self.args.len());
+        let mut skip_next = false;
+        for arg in self.args.drain(..) {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if arg == "--model" || arg == "-m" {
+                skip_next = true;
+                continue;
+            }
+            stripped.push(arg);
+        }
+
+        if let Some(prompt_idx) = stripped
+            .iter()
+            .position(|arg| arg == "-p" || arg == "--single")
+        {
+            stripped.insert(prompt_idx, model.to_string());
+            stripped.insert(prompt_idx, "--model".to_string());
+        } else {
+            stripped.push("--model".to_string());
+            stripped.push(model.to_string());
+        }
+        self.args = stripped;
+        self.model = Some(model.to_string());
     }
 }
 
@@ -207,7 +351,7 @@ mod tests {
 
     #[test]
     fn presets_cover_all_supported_providers() {
-        for name in ["claude", "opencode", "codex", "cursor-agent"] {
+        for name in ["claude", "opencode", "codex", "cursor-agent", "grok"] {
             let cfg = ProviderConfig::preset(name).expect("preset should exist");
             assert_eq!(cfg.name, name);
             assert!(!cfg.command.is_empty());
@@ -215,6 +359,107 @@ mod tests {
 
         let err = ProviderConfig::preset("nonexistent").unwrap_err();
         assert!(matches!(err, EngineError::UnknownProvider(_)));
+    }
+
+    #[test]
+    fn grok_preset_uses_headless_readonly_flags_and_prompt_arg() {
+        let cfg = ProviderConfig::preset("grok").expect("grok preset");
+        assert_eq!(cfg.command, "grok");
+        assert!(
+            cfg.args.contains(&"{prompt}".to_string()),
+            "grok takes the prompt as a -p argument, not stdin: {:?}",
+            cfg.args
+        );
+        assert!(cfg.args.windows(2).any(|pair| pair == ["-p", "{prompt}"]));
+        assert!(cfg
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--output-format", "plain"]));
+        assert!(cfg
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "dontAsk"]));
+        assert!(cfg
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--sandbox", "read-only"]));
+        assert!(cfg.args.contains(&"--no-auto-update".to_string()));
+        assert!(cfg.args.windows(2).any(|pair| pair == ["--allow", "Read"]));
+        assert!(cfg.args.windows(2).any(|pair| pair == ["--allow", "Grep"]));
+        assert!(
+            !cfg.args
+                .iter()
+                .any(|arg| arg == "--always-approve" || arg == "--yolo"),
+            "hunters must not auto-approve writes"
+        );
+    }
+
+    #[test]
+    fn grok_role_models_override_default_without_breaking_plain_configs() {
+        let plain = ProvidersFile::from_toml_str(
+            r#"
+[providers.custom]
+command = "my-agent"
+args = ["--json"]
+"#,
+        )
+        .expect("plain config");
+        let custom = plain.resolve("custom").expect("custom");
+        assert!(custom.model.is_none());
+        assert_eq!(custom.for_role(ReviewRole::Validate).args, vec!["--json"]);
+
+        let file = ProvidersFile::from_toml_str(
+            r#"
+[providers.grok]
+command = "grok"
+args = ["-p", "{prompt}", "--sandbox", "read-only"]
+model = "grok-default"
+
+[providers.grok.models]
+recon = "grok-recon"
+hunt = "grok-hunt"
+hunt_repro = "grok-repro"
+validate = "grok-validate"
+draft = "grok-draft"
+"#,
+        )
+        .expect("role model config");
+        let cfg = file.resolve("grok").expect("grok");
+
+        assert_eq!(
+            cfg.for_role(ReviewRole::Recon).model_flag(),
+            Some("grok-recon")
+        );
+        assert_eq!(
+            cfg.for_role(ReviewRole::HuntRepro).model_flag(),
+            Some("grok-repro")
+        );
+        assert_eq!(
+            cfg.for_role(ReviewRole::HuntStaticIdioms).model_flag(),
+            Some("grok-hunt")
+        );
+        assert_eq!(
+            cfg.for_role(ReviewRole::HuntTestGaps).model_flag(),
+            Some("grok-hunt")
+        );
+        assert_eq!(
+            cfg.for_role(ReviewRole::Validate).model_flag(),
+            Some("grok-validate")
+        );
+        assert_eq!(
+            cfg.for_role(ReviewRole::Draft).model_flag(),
+            Some("grok-draft")
+        );
+
+        let hunt = cfg.for_role(ReviewRole::HuntStaticIdioms);
+        assert!(hunt
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--model", "grok-hunt"]));
+        assert!(hunt
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--sandbox", "read-only"]));
     }
 
     #[test]
